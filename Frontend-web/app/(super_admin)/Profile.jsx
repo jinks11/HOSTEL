@@ -5,14 +5,16 @@ import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../contexts/ThemeContext";
-import LandlordBottomNav from "../../components/LandlordBottomNav";
-import QuickSettingsModal from "../../components/QuickSettingsModal";
-import { getProfile, logoutRequest, getMyHostelBlocks, getLandlordApplications } from "../lib/api";
+import { useAuth } from "../../contexts/AuthContext";
+import ResponsiveShell from "../../components/ResponsiveShell";
+import { getProfile, getMyHostelBlocks, getLandlordApplications } from "../../lib/api";
+import { showConfirm } from "../../lib/dialogs";
 
 export default function Profile() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { colors, isDarkMode, toggleTheme } = useTheme();
+  const { logout } = useAuth();
 
   // State
   const [loading, setLoading] = useState(true);
@@ -21,11 +23,7 @@ export default function Profile() {
   const [refreshing, setRefreshing] = useState(false);
   const [stats, setStats] = useState({ hostels: 0, approved: 0, pending: 0 });
   
-  const [quickSettingsVisible, setQuickSettingsVisible] = useState(false);
   const [fullScreenImageVisible, setFullScreenImageVisible] = useState(false);
-
-  // Preference states (matching TTT style)
-  const [notificationsEnabled, setNotificationsEnabled] = useState(true);
 
   const loadData = async () => {
     setLoading(true);
@@ -45,9 +43,12 @@ export default function Profile() {
       const hostelsCount = Array.isArray(hostelsData) ? hostelsData.length : 0;
 
       // Applications
-      const appsData = Array.isArray(appsRes?.data) ? appsRes.data : [];
-      const approved = appsData.filter((a) => (a.status || "").toLowerCase() === "approved").length;
-      const pending = appsData.filter((a) => (a.status || "").toLowerCase() === "pending").length;
+      const appsData = appsRes?.data?.results || appsRes?.data || [];
+      const list = Array.isArray(appsData) ? appsData : [];
+      const approved = list.filter((a) =>
+        ["OFFERED", "ACCEPTED", "PAID"].includes((a.status || "").toUpperCase())
+      ).length;
+      const pending = list.filter((a) => (a.status || "").toUpperCase() === "PENDING").length;
       setStats({ hostels: hostelsCount, approved, pending });
     } catch (e) {
       setError("Unable to load profile. Pull to refresh.");
@@ -69,19 +70,17 @@ export default function Profile() {
   }, []);
 
   const handleLogout = () => {
-    Alert.alert("Confirm Logout", "Are you sure you want to logout?", [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: "Logout",
-        style: "destructive",
-        onPress: async () => {
-          try {
-            await logoutRequest();
-          } catch (_) {}
-          router.replace("/Login");
-        },
+    showConfirm(
+      "Confirm Logout",
+      "Are you sure you want to logout?",
+      async () => {
+        try {
+          await logout();
+        } catch (_) {}
+        router.replace("/Login");
       },
-    ]);
+      { confirmText: "Logout", cancelText: "Cancel", destructive: true }
+    );
   };
 
   const settingsItems = [
@@ -99,16 +98,23 @@ export default function Profile() {
       subtitle: "Manage your hostel information",
       type: "chevron",
       icon: "business-outline",
-      action: () => router.push("/(super_admin)/BusinessDetails"),
+      action: () => router.push("/(super_admin)/Hostels"),
     },
     {
       id: "notifications",
-      title: "Push Notifications",
-      subtitle: "Alerts for payments and bookings",
-      type: "toggle",
+      title: "Notification preferences",
+      subtitle: "Manage in-app and email notifications",
+      type: "chevron",
       icon: "notifications-outline",
-      value: notificationsEnabled,
-      action: () => setNotificationsEnabled(!notificationsEnabled),
+      action: () => router.push("/(super_admin)/NotificationPreferences"),
+    },
+    {
+      id: "caretaker",
+      title: "Caretaker dashboard",
+      subtitle: "Manage rooms, maintenance, and resident announcements",
+      type: "chevron",
+      icon: "build-outline",
+      action: () => router.push("/(admin)/AdminHome"),
     },
     {
       id: "darkMode",
@@ -122,8 +128,8 @@ export default function Profile() {
   ];
 
   const supportItems = [
-    { id: "help", title: "Help Center", icon: "help-circle-outline", action: () => {} },
-    { id: "privacy", title: "Privacy & Security", icon: "shield-checkmark-outline", action: () => {} },
+    { id: "help", title: "Help Center", icon: "help-circle-outline", action: () => router.push("/(super_admin)/HelpCenter") },
+    { id: "privacy", title: "Privacy & Security", icon: "shield-checkmark-outline", action: () => router.push("/(super_admin)/PrivacySecurity") },
   ];
 
   const renderSettingsItem = (item) => (
@@ -160,11 +166,12 @@ export default function Profile() {
   const profilePictureUri = profileData?.profile_picture || null;
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top, backgroundColor: colors.background }]}>
+    <ResponsiveShell userType="super_admin">
+      <View style={[styles.container, { paddingTop: insets.top, backgroundColor: colors.background }]}>
       {/* Header */}
       <View style={[styles.header, { backgroundColor: colors.background }]}>
         <Text style={[styles.headerTitle, { color: colors.textDark }]}>Profile</Text>
-        <TouchableOpacity style={styles.settingsButton} onPress={() => setQuickSettingsVisible(true)}>
+        <TouchableOpacity style={styles.settingsButton} accessibilityLabel="Notification preferences" onPress={() => router.push("/(super_admin)/NotificationPreferences")}>
           <Ionicons name="cog-outline" size={24} color={colors.textDark} />
         </TouchableOpacity>
       </View>
@@ -218,7 +225,8 @@ export default function Profile() {
           </View>
           <TouchableOpacity
             style={[styles.editProfileButton, { backgroundColor: colors.inputBackground }]}
-            onPress={() => console.log("Edit Profile")}
+            accessibilityRole="button"
+            onPress={() => router.push("/(super_admin)/PersonalDetails")}
           >
             <Ionicons name="create-outline" size={16} color={colors.primary} />
             <Text style={[styles.editProfileButtonText, { color: colors.primary }]}>Edit Profile</Text>
@@ -276,16 +284,9 @@ export default function Profile() {
         </View>
       </ScrollView>
 
-      <LandlordBottomNav />
 
-      {/* Reusing existing QuickSettingsModal if registered */}
-      <QuickSettingsModal
-        visible={quickSettingsVisible}
-        onClose={() => setQuickSettingsVisible(false)}
-        settings={{ notificationsEnabled }}
-        onSettingChange={(id, val) => id === 'notifications' && setNotificationsEnabled(val)}
-      />
-    </View>
+      </View>
+    </ResponsiveShell>
   );
 }
 

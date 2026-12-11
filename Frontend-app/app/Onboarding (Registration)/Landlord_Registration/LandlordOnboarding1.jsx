@@ -18,7 +18,8 @@ import {
   KeyboardAvoidingView,
   TextInput,
 } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { useRouter } from "expo-router";
+import { useRegistrationDraft } from "../../../contexts/RegistrationDraftContext";
 import * as ImagePicker from "expo-image-picker";
 import HeaderBack from "../../../components/HeaderBack";
 import ProgressBar from "../../../components/ProgressBar";
@@ -27,7 +28,7 @@ import { useTheme } from "../../../contexts/ThemeContext";
 
 export default function LandlordOnboarding1() {
   const router = useRouter();
-  const params = useLocalSearchParams();
+  const { params, updateDraft } = useRegistrationDraft();
   const { colors } = useTheme();
 
   const [name, setName] = useState(params.name || "");
@@ -259,8 +260,7 @@ export default function LandlordOnboarding1() {
             style={[styles.next, { backgroundColor: isFormValid() ? colors.primary : colors.border, opacity: isFormValid() ? 1 : 0.6 }]}
             onPress={() => {
               if (!isFormValid()) return;
-              const nextParams = {
-                ...params,
+              updateDraft({
                 name,
                 nrc: idType === "nrc" ? nrc : "",
                 passport: idType === "passport" ? passport : "",
@@ -269,12 +269,12 @@ export default function LandlordOnboarding1() {
                 phone,
                 email,
                 profile_picture: profileImage,
-              };
+              });
               // If coming from review, go back to review; otherwise continue to next step
               if (params.fromReview === "true") {
-                router.replace({ pathname: "/Onboarding (Registration)/Landlord_Registration/LandlordOnboarding4", params: nextParams });
+                router.replace({ pathname: "/Onboarding (Registration)/Landlord_Registration/LandlordOnboarding4" });
               } else {
-                router.push({ pathname: "/Onboarding (Registration)/Landlord_Registration/LandlordOnboarding2", params: nextParams });
+                router.push({ pathname: "/Onboarding (Registration)/Landlord_Registration/LandlordOnboarding2" });
               }
             }}
             disabled={!isFormValid()}

@@ -1,19 +1,19 @@
-import React, { useState, useRef, useEffect } from "react";
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Image, TextInput } from "react-native";
-import * as FileSystem from "expo-file-system";
+import React, { useState, useEffect } from "react";
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Image, Platform, TextInput } from "react-native";
 import * as ImagePicker from "expo-image-picker";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../contexts/ThemeContext";
-import { getAuthToken, API_BASE } from "../lib/api";
+import { getApiError, getContract, fillContract, finalizeContract as submitContract } from "../../lib/api";
+import { showAlert } from "../../lib/dialogs";
 import BottomNav from "../../components/BottomNav";
 
 export default function ContractSign() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
-  const { applicationId, contractId } = useLocalSearchParams();
+  const { contractId } = useLocalSearchParams();
   
   const [loading, setLoading] = useState(true);
   const [contract, setContract] = useState(null);
@@ -22,11 +22,9 @@ export default function ContractSign() {
     applicant_name: "",
     start_date: "",
     end_date: "",
-    stay_duration_months: "",
   });
   const [signature, setSignature] = useState(null);
   const [submitting, setSubmitting] = useState(false);
-  const signatureCanvasRef = useRef(null);
 
   useEffect(() => {
     fetchOrCreateContract();
@@ -34,200 +32,94 @@ export default function ContractSign() {
 
   const fetchOrCreateContract = async () => {
     try {
-      const baseUrl = API_BASE || "http://localhost:8000";
-      const token = await getAuthToken();
-
-      if (!contractId) {
-        Alert.alert("Error", "Contract ID not provided. Please try accepting the offer again.");
-        setLoading(false);
-        router.back();
+      const { data } = await getContract(contractId);
+      if (data.immutable) {
+        router.replace({ pathname: "/(tenant)/Payment", params: { contractId } });
         return;
       }
-
-      // Fetch contract details using the contract ID
-      const response = await fetch(`${baseUrl}/apply/contracts/${contractId}/`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-
-      if (!response.ok) {
-        const error = await response.json();
-        Alert.alert("Error", error.detail || "Failed to load contract");
-        setLoading(false);
-        router.back();
-        return;
-      }
-
-      const contractData = await response.json();
-      setContract(contractData);
+      setContract(data);
       setFormData({
-        applicant_name: contractData.applicant_name || "",
-        start_date: contractData.start_date || "",
-        end_date: contractData.end_date || "",
-        stay_duration_months: contractData.stay_duration_months?.toString() || "",
+        applicant_name: data.applicant_name || "",
+        start_date: data.start_date || "",
+        end_date: data.end_date || "",
       });
-    } catch (e) {
-      console.error("Failed to fetch contract:", e);
-      Alert.alert("Error", "Failed to load contract");
-      router.back();
+    } catch (failure) {
+      showAlert("Error", getApiError(failure, "Failed to load contract."));
     } finally {
       setLoading(false);
     }
   };
 
   const handleInputChange = (field, value) => {
-    setFormData((prev) => ({ ...prev, [field]: value }));
+    setFormData((previous) => ({ ...previous, [field]: value }));
   };
 
   const saveFormData = async () => {
     if (!formData.applicant_name || !formData.start_date || !formData.end_date) {
-      Alert.alert("Validation", "Please fill in all required fields");
-      return;
-    }
-
-    try {
-      const baseUrl = API_BASE || "http://localhost:8000";
-      const token = await getAuthToken();
-
-      const response = await fetch(`${baseUrl}/apply/contracts/${contract.id}/fill/`, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          applicant_name: formData.applicant_name,
-          start_date: formData.start_date,
-          end_date: formData.end_date,
-          stay_duration_months: formData.stay_duration_months ? parseInt(formData.stay_duration_months) : null,
-        }),
-      });
-
-      if (!response.ok) {
-        const error = await response.json();
-        Alert.alert("Error", error.detail || "Failed to save form data");
-        return;
-      }
-
-      const updatedContract = await response.json();
-      setContract(updatedContract.contract);
-      setStep(3); // Move to signing step
-    } catch (e) {
-      console.error("Failed to save form data:", e);
-      Alert.alert("Error", "Failed to save form data");
-    }
-  };
-
-  const handleSignature = () => {
-    Alert.alert("Signature Required", "How would you like to provide your signature?", [
-      {
-        text: "Cancel",
-        style: "cancel",
-      },
-      {
-        text: "Upload Image",
-        onPress: pickSignatureImage,
-      },
-      {
-        text: "Type Name",
-        onPress: () => {
-          Alert.prompt(
-            "Enter your signature",
-            "Type your full name as your signature",
-            [
-              { text: "Cancel", style: "cancel" },
-              {
-                text: "Confirm",
-                onPress: (text) => {
-                  if (text) {
-                    setSignature({ type: "text", data: text });
-                  }
-                },
-              },
-            ],
-            "plain-text"
-          );
-        },
-      },
-    ]);
-  };
-
-  const pickSignatureImage = async () => {
-    try {
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
-        allowsEditing: true,
-        quality: 0.8,
-      });
-
-      if (!result.canceled && result.assets && result.assets[0]) {
-        const asset = result.assets[0];
-        // Read file as base64
-        const base64 = await FileSystem.readAsStringAsync(asset.uri, {
-          encoding: FileSystem.EncodingType.Base64,
-        });
-        setSignature({ type: "image", data: base64, uri: asset.uri });
-      }
-    } catch (e) {
-      console.error("Failed to pick signature image:", e);
-      Alert.alert("Error", "Failed to pick image");
-    }
-  };
-
-  const finalizeContract = async () => {
-    if (!signature) {
-      Alert.alert("Error", "Please provide your signature");
+      showAlert("Validation", "Enter your name, start date, and end date.");
       return;
     }
 
     setSubmitting(true);
     try {
-      const baseUrl = API_BASE || "http://localhost:8000";
-      const token = await getAuthToken();
-
-      const formData = new FormData();
-
-      if (signature.type === "image") {
-        // Upload image file
-        formData.append("signature_image", {
-          uri: signature.uri,
-          type: "image/jpeg",
-          name: "signature.jpg",
-        });
+      const { data } = await fillContract(contract.id, formData);
+      setContract(data.contract);
+      if (data.contract.template_revision !== contract.template_revision) {
+        setSignature(null);
+        setStep(1);
+        showAlert("Contract updated", "Review the updated terms before signing.");
       } else {
-        // Create a text file for text signatures
-        const textUri = FileSystem.documentDirectory + "signature.txt";
-        await FileSystem.writeAsStringAsync(textUri, signature.data);
-        formData.append("signature_image", {
-          uri: textUri,
-          type: "text/plain",
-          name: "signature.txt",
-        });
+        setStep(3);
       }
+    } catch (failure) {
+      showAlert("Error", getApiError(failure, "Failed to save contract details."));
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
-      const response = await fetch(`${baseUrl}/apply/contracts/${contract.id}/finalize/`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-        body: formData,
-      });
-
-      if (!response.ok) {
-        const error = await response.json();
-        Alert.alert("Error", error.detail || "Failed to finalize contract");
-        setSubmitting(false);
+  const pickSignatureImage = async () => {
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"] });
+      if (result.canceled) return;
+      const asset = result.assets[0];
+      const mimeType = asset.file?.type || asset.mimeType;
+      if (!["image/jpeg", "image/png"].includes(mimeType)) {
+        showAlert("Unsupported image", "Choose a JPEG or PNG file.");
         return;
       }
+      if ((asset.file?.size || asset.fileSize) > 5 * 1024 * 1024) {
+        showAlert("Image is too large", "Choose an image under 5 MB.");
+        return;
+      }
+      setSignature(asset);
+    } catch {
+      showAlert("Error", "Failed to open the image picker.");
+    }
+  };
 
-      Alert.alert("Success", "Contract signed successfully! Your application is now awaiting payment.", [
-        {
-          text: "Done",
-          onPress: () => router.push("/(tenant)/Applications"),
-        },
-      ]);
-    } catch (e) {
-      console.error("Failed to finalize contract:", e);
-      Alert.alert("Error", "Failed to finalize contract: " + e.message);
+  const finalizeContract = async () => {
+    if (!signature) return;
+    setSubmitting(true);
+    try {
+      const formData = new FormData();
+      formData.append("template_revision", contract.template_revision);
+      const name = signature.fileName || (signature.mimeType === "image/png" ? "signature.png" : "signature.jpg");
+      if (Platform.OS === "web") {
+        const file = signature.file || await (await fetch(signature.uri)).blob();
+        formData.append("signature_image", file, name);
+      } else {
+        formData.append("signature_image", { uri: signature.uri, type: signature.mimeType, name });
+      }
+      await submitContract(contract.id, formData);
+      router.replace({ pathname: "/(tenant)/Payment", params: { contractId: contract.id } });
+    } catch (failure) {
+      if (failure.response?.status === 409) {
+        setSignature(null);
+        setStep(1);
+        await fetchOrCreateContract();
+      }
+      showAlert("Error", getApiError(failure, "Failed to finalize the contract."));
     } finally {
       setSubmitting(false);
     }
@@ -314,9 +206,19 @@ export default function ContractSign() {
               <View style={[styles.infoGroup, { borderBottomColor: colors.border }]}>
                 <Text style={[styles.infoLabel, { color: colors.textMuted }]}>Template</Text>
                 <Text style={[styles.infoValue, { color: colors.textDark }]}>
-                  {contract.template?.title || "Standard Contract"}
+                  {contract.template_title || "Standard Contract"}
                 </Text>
               </View>
+
+              {[
+                ["Terms and conditions", contract.application?.block?.hostel_terms],
+                ["Hostel rules", contract.application?.block?.rules],
+              ].map(([label, value]) => value ? (
+                <View key={label} style={[styles.infoGroup, { borderBottomColor: colors.border }]}>
+                  <Text style={[styles.infoLabel, { color: colors.textMuted }]}>{label}</Text>
+                  <Text style={[styles.infoValue, { color: colors.textDark }]}>{value}</Text>
+                </View>
+              ) : null)}
 
               <TouchableOpacity
                 style={[styles.proceedButton, { backgroundColor: colors.primary }]}
@@ -389,28 +291,10 @@ export default function ContractSign() {
                 />
               </View>
 
-              <View style={styles.formGroup}>
-                <Text style={[styles.label, { color: colors.textMuted }]}>Stay Duration (months)</Text>
-                <TextInput
-                  style={[
-                    styles.input,
-                    {
-                      backgroundColor: colors.inputBackground,
-                      color: colors.textDark,
-                      borderColor: colors.border,
-                    },
-                  ]}
-                  placeholder="Auto-calculated"
-                  placeholderTextColor={colors.textMuted}
-                  value={formData.stay_duration_months}
-                  onChangeText={(text) => handleInputChange("stay_duration_months", text)}
-                  editable={false}
-                />
-              </View>
-
               <TouchableOpacity
                 style={[styles.proceedButton, { backgroundColor: colors.primary }]}
                 onPress={saveFormData}
+                disabled={submitting}
               >
                 <Text style={styles.proceedButtonText}>Save & Continue to Sign</Text>
                 <Ionicons name="arrow-forward" size={16} color="#fff" />
@@ -428,17 +312,7 @@ export default function ContractSign() {
               <View style={[styles.signatureBox, { borderColor: colors.border }]}>
                 {signature ? (
                   <View style={styles.signatureDisplay}>
-                    {signature.type === "image" ? (
-                      <Image
-                        source={{ uri: signature.uri }}
-                        style={styles.signatureImage}
-                        resizeMode="contain"
-                      />
-                    ) : (
-                      <Text style={[styles.signatureText, { color: colors.primary }]}>
-                        {signature.data}
-                      </Text>
-                    )}
+                    <Image source={{ uri: signature.uri }} style={styles.signatureImage} resizeMode="contain" />
                   </View>
                 ) : (
                   <Text style={[styles.signaturePlaceholder, { color: colors.textMuted }]}>
@@ -449,10 +323,10 @@ export default function ContractSign() {
 
               <TouchableOpacity
                 style={[styles.signButton, { borderColor: colors.primary }]}
-                onPress={handleSignature}
+                onPress={pickSignatureImage}
               >
                 <Ionicons name="pencil-outline" size={16} color={colors.primary} />
-                <Text style={[styles.signButtonText, { color: colors.primary }]}>Add Signature</Text>
+                <Text style={[styles.signButtonText, { color: colors.primary }]}>Upload Signature</Text>
               </TouchableOpacity>
 
               <Text style={[styles.agreementText, { color: colors.textMuted }]}>
@@ -594,11 +468,6 @@ const styles = StyleSheet.create({
   signatureImage: {
     width: 200,
     height: 100,
-  },
-  signatureText: {
-    fontSize: 20,
-    fontWeight: "700",
-    fontStyle: "italic",
   },
   signaturePlaceholder: {
     fontSize: 14,

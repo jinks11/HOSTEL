@@ -1,26 +1,55 @@
-import React, { useEffect, useState } from "react";
+/**
+ * @fileoverview Tenant Hostel Detail screen (`/(tenant)/Searchview`).
+ * Displays hostel photos, pricing, availability stats, amenities, embedded Google Map
+ * with directions, wishlist toggle, and navigation into the application flow.
+ */
+
+import React, { useCallback, useState, useRef } from "react";
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Dimensions, ActivityIndicator, Image, Alert } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { useRouter, useLocalSearchParams, useFocusEffect } from "expo-router";
+import { useAvailabilityRefresh } from "../../components/useForegroundRefresh";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../contexts/ThemeContext";
-import { getHostelBlock, getHostelBlocks, addToWishlist, removeFromWishlist } from "../lib/api";
+import HostelReviews from "../../components/HostelReviews";
+import HostelMap from "../../components/HostelMap";
+import { getHostelBlock, getHostelBlocks, addToWishlist, removeFromWishlist } from "../../lib/api";
 
 const { width } = Dimensions.get('window');
 
 export default function SearchView() {
+  const { id } = useLocalSearchParams();
+  return <HostelDetails key={id} id={id} />;
+}
+
+function HostelDetails({ id }) {
   const router = useRouter();
-  const { id, min_price, available_bedspaces } = useLocalSearchParams();
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
   const [images, setImages] = useState([]);
+  const [failedImages, setFailedImages] = useState([]);
   const [hostel, setHostel] = useState(null);
-  const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [isSaved, setIsSaved] = useState(false);
+  const [availabilityStale, setAvailabilityStale] = useState(false);
   const [savingToWishlist, setSavingToWishlist] = useState(false);
+  const scrollViewRef = useRef(null);
+  const [detailsY, setDetailsY] = useState(0);
+  const [mapSectionY, setMapSectionY] = useState(0);
+  const [reviewsY, setReviewsY] = useState(0);
+  const reviewHostelId = hostel?.id;
+  const updateReviewSummary = useCallback((summary) => {
+    setHostel((current) => current?.id === reviewHostelId ? { ...current, ...summary } : current);
+  }, [reviewHostelId]);
+
+  const scrollToMap = () => {
+    scrollViewRef.current?.scrollTo({
+      y: Math.max(0, detailsY + mapSectionY - 12),
+      animated: true,
+    });
+  };
 
   const nextImage = () => {
     setCurrentImageIndex((prev) => (prev + 1) % images.length);
@@ -54,7 +83,8 @@ export default function SearchView() {
     }
   };
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
+    let active = true;
     async function fetchData() {
       try {
         setLoading(true);
@@ -65,46 +95,64 @@ export default function SearchView() {
         // If no id provided, fall back to first block
         if (!blockId) {
           const listRes = await getHostelBlocks();
+          if (!active) return;
           const first = Array.isArray(listRes?.data) ? listRes.data[0] : null;
           if (!first) {
             setError("No hostels available.");
-            setLoading(false);
             return;
           }
           blockId = first.id;
-          setStats(first);
-        } else {
-          // Use passed-through params if available to avoid refetch
-          if (min_price !== undefined || available_bedspaces !== undefined) {
-            setStats({
-              id: blockId,
-              min_price: min_price ? parseFloat(min_price) : null,
-              available_bedspaces: available_bedspaces ? parseInt(available_bedspaces, 10) : 0,
-            });
-          } else {
-            // Otherwise fetch aggregated stats for the block from list endpoint
-            const listRes = await getHostelBlocks();
-            const found = Array.isArray(listRes?.data) ? listRes.data.find((b) => b.id === blockId) : null;
-            if (found) setStats(found);
-          }
         }
 
         // Fetch detailed block info
         const detailRes = await getHostelBlock(blockId);
-        const data = detailRes?.data || null;
+        if (!active) return;
+        const data = detailRes?.data;
+        if (!data?.id) {
+          setError("Failed to load hostel details.");
+          return;
+        }
         setHostel(data);
+        setAvailabilityStale(false);
         const imgs = Array.isArray(data?.hostel_images) ? data.hostel_images : [];
         setImages(imgs);
+        setCurrentImageIndex(0);
+        setFailedImages([]);
         // Set saved state from backend - always sync with actual wishlist status
         setIsSaved(!!data?.is_in_wishlist);
       } catch (e) {
-        setError("Failed to load hostel details.");
+        if (active) setError("Failed to load hostel details.");
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
     fetchData();
-  }, [id, min_price, available_bedspaces]);
+    return () => { active = false; };
+  }, [id]));
+
+  useAvailabilityRefresh(async (isCurrent) => {
+    const blockId = hostel.id;
+    try {
+      const { data } = await getHostelBlock(blockId);
+      if (!isCurrent()) return;
+      setAvailabilityStale(false);
+      setHostel((current) => current?.id === data.id ? {
+        ...current,
+        available_bedspaces: data.available_bedspaces,
+        has_vacancy: data.has_vacancy,
+      } : current);
+    } catch (failure) {
+      if (!isCurrent()) return;
+      setAvailabilityStale(true);
+      if (failure.response?.status === 404) {
+        setHostel((current) => current?.id === blockId ? null : current);
+        setError("This hostel is no longer available.");
+      }
+    }
+  }, Boolean(hostel?.id) && !loading && !error);
+
+  const currentImage = images[currentImageIndex];
+  const canNavigatePhotos = images.length > 1;
 
   return (
     <View style={[styles.container, { paddingTop: insets.top, backgroundColor: colors.background }]}>
@@ -128,60 +176,94 @@ export default function SearchView() {
           <Text style={{ marginTop: 12, color: colors.textDark }}>{error}</Text>
         </View>
       ) : (
-      <ScrollView style={styles.scrollView} showsVerticalScrollIndicator={false}>
-        {/* Image Carousel */}
+      <ScrollView ref={scrollViewRef} style={styles.scrollView} showsVerticalScrollIndicator={false}>
         <View style={[styles.imageContainer, { backgroundColor: colors.inputBackground }]}>
-          <TouchableOpacity style={[styles.navArrow, styles.leftArrow]} onPress={prevImage}>
-            <Ionicons name="chevron-back" size={24} color={colors.textDark} />
-          </TouchableOpacity>
-          
           <View style={styles.imagePlaceholder}>
-            {images && images.length > 0 ? (
-              <Image source={{ uri: images[currentImageIndex] }} style={{ width: '100%', height: '100%', borderRadius: 20 }} resizeMode="cover" />
+            {currentImage && !failedImages.includes(currentImage) ? (
+              <Image
+                key={currentImage}
+                source={{ uri: currentImage }}
+                accessibilityLabel={`Hostel photo ${currentImageIndex + 1} of ${images.length}`}
+                style={styles.hostelPhoto}
+                resizeMode="cover"
+                onError={() => setFailedImages((failed) => [...failed, currentImage])}
+              />
             ) : (
-              <Ionicons name="images-outline" size={48} color={colors.textMuted} />
+              <>
+                <Ionicons name="images-outline" size={48} color={colors.textMuted} />
+                <Text style={[styles.photoStatus, { color: colors.textMuted }]}>
+                  {currentImage ? "This photo is unavailable." : "No photos added yet."}
+                </Text>
+              </>
             )}
           </View>
-          
-          <TouchableOpacity style={[styles.navArrow, styles.rightArrow]} onPress={nextImage}>
-            <Ionicons name="chevron-forward" size={24} color={colors.textDark} />
-          </TouchableOpacity>
+          {canNavigatePhotos && (
+            <>
+              <TouchableOpacity
+                style={[styles.navArrow, styles.leftArrow]}
+                accessibilityRole="button"
+                accessibilityLabel="Previous hostel photo"
+                onPress={prevImage}
+              >
+                <Ionicons name="chevron-back" size={24} color="#fff" />
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.navArrow, styles.rightArrow]}
+                accessibilityRole="button"
+                accessibilityLabel="Next hostel photo"
+                onPress={nextImage}
+              >
+                <Ionicons name="chevron-forward" size={24} color="#fff" />
+              </TouchableOpacity>
+            </>
+          )}
         </View>
 
-        {/* Pagination Dots */}
-        <View style={styles.pagination}>
-          {(images && images.length > 0 ? images : [1,2,3,4]).map((_, index) => (
-            <View
-              key={index}
-              style={[
-                styles.dot,
-                { backgroundColor: index === currentImageIndex ? colors.textDark : colors.border }
-              ]}
-            />
-          ))}
-        </View>
+        {canNavigatePhotos && (
+          <View style={styles.pagination}>
+            {images.map((_, index) => (
+              <View
+                key={index}
+                style={[
+                  styles.dot,
+                  { backgroundColor: index === currentImageIndex ? colors.textDark : colors.border },
+                ]}
+              />
+            ))}
+          </View>
+        )}
 
         {/* Hostel Details */}
-        <View style={styles.detailsContainer}>
+        <View
+          style={styles.detailsContainer}
+          onLayout={(event) => setDetailsY(event.nativeEvent.layout.y)}
+        >
           {/* Name and Price Row */}
           <View style={styles.namePriceRow}>
             <View style={styles.nameSection}>
               <Text style={[styles.name, { color: colors.textDark }]}>{hostel?.name || 'Hostel'}</Text>
-              <View style={styles.ratingRow}>
+              <TouchableOpacity
+                style={styles.ratingRow}
+                accessibilityRole="button"
+                accessibilityLabel="Read tenant reviews"
+                onPress={() => scrollViewRef.current?.scrollTo({ y: detailsY + reviewsY, animated: true })}
+              >
                 <View style={styles.stars}>
                   {[1, 2, 3, 4, 5].map((star) => (
                     <Ionicons
                       key={star}
-                      name={star <= 0 ? "star" : "star-outline"}
+                      name={star <= Math.round(hostel?.rating ?? 0) ? "star" : "star-outline"}
                       size={16}
                       color="#FFD700"
                     />
                   ))}
                 </View>
                 <Text style={[styles.ratingText, { color: colors.textDark }]}>
-                  0.0 <Text style={[styles.reviewsLink, { color: colors.primary }]}>(0 reviews)</Text>
+                  {hostel?.review_count
+                    ? `${Number(hostel.rating).toFixed(1)} (${hostel.review_count} ${hostel.review_count === 1 ? "review" : "reviews"})`
+                    : "No reviews yet"}
                 </Text>
-              </View>
+              </TouchableOpacity>
             </View>
             <View style={styles.priceSection}>
               <Text style={[styles.price, { color: colors.textDark }]}>{hostel?.bedspace_price ? `K ${hostel.bedspace_price}` : 'N/A'}</Text>
@@ -196,7 +278,7 @@ export default function SearchView() {
               <Ionicons name="location-outline" size={16} color={colors.textMuted} />
               <Text style={[styles.locationText, { color: colors.textMuted }]}>{hostel?.location || 'Unknown location'}</Text>
             </View>
-            <TouchableOpacity>
+            <TouchableOpacity onPress={scrollToMap}>
               <Text style={[styles.mapLink, { color: colors.primary }]}>View Map</Text>
             </TouchableOpacity>
           </View>
@@ -215,7 +297,7 @@ export default function SearchView() {
           {/* Bedspaces */}
           <View style={styles.bedspacesRow}>
             <Ionicons name="bed-outline" size={16} color={colors.textMuted} />
-            <Text style={[styles.bedspacesText, { color: colors.textMuted }]}>{stats?.available_bedspaces ?? 0} bedspaces available</Text>
+            <Text style={[styles.bedspacesText, { color: colors.textMuted }]}>{hostel?.available_bedspaces ?? 0} bedspaces available{availabilityStale ? " (last reported)" : ""}</Text>
           </View>
 
           {/* Total Bedspaces */}
@@ -241,30 +323,54 @@ export default function SearchView() {
               )}
             </View>
           </View>
+
+          {reviewHostelId && (
+            <View onLayout={(event) => setReviewsY(event.nativeEvent.layout.y)}>
+              <HostelReviews key={reviewHostelId} hostelId={reviewHostelId} onSummary={updateReviewSummary} />
+            </View>
+          )}
+
+          {/* Location & Google Maps Section */}
+          <View
+            style={styles.mapSection}
+            onLayout={(event) => setMapSectionY(event.nativeEvent.layout.y)}
+          >
+            <Text style={[styles.amenitiesTitle, { color: colors.textDark }]}>Location & Map</Text>
+            <HostelMap
+              location={hostel?.location}
+              hostelName={hostel?.name}
+              latitude={hostel?.latitude}
+              longitude={hostel?.longitude}
+            />
+          </View>
         </View>
       </ScrollView>
       )}
 
-      {/* Bottom Action Buttons */}
-      <View style={[styles.actionButtons, { paddingBottom: insets.bottom + 12, backgroundColor: colors.background, borderTopColor: colors.border }]}>
-        <TouchableOpacity 
-          style={[styles.applyButton, { backgroundColor: colors.primary }]}
-          onPress={() => router.push({ pathname: "/Applicationtype", params: { id: hostel?.id } })}
-        >
-          <Text style={styles.applyButtonText}>Apply</Text>
-        </TouchableOpacity>
-        <TouchableOpacity 
-          style={[styles.saveButton, { backgroundColor: isSaved ? colors.primary : colors.inputBackground }]}
-          onPress={toggleWishlist}
-          disabled={savingToWishlist}
-        >
-          <Ionicons 
-            name={isSaved ? "bookmark" : "bookmark-outline"} 
-            size={24} 
-            color={isSaved ? "#fff" : colors.textDark} 
-          />
-      </TouchableOpacity>
-      </View>
+      {!loading && !error && hostel && (
+        <View style={[styles.actionButtons, { paddingBottom: insets.bottom + 12, backgroundColor: colors.background, borderTopColor: colors.border }]}>
+          <TouchableOpacity
+            style={[styles.applyButton, { backgroundColor: hostel.has_vacancy ? colors.primary : colors.inputBackground }]}
+            disabled={!hostel.has_vacancy}
+            onPress={() => router.push({ pathname: "/(tenant)/Applicationtype", params: { id: hostel.id } })}
+          >
+            <Text style={[styles.applyButtonText, !hostel.has_vacancy && { color: colors.textMuted }]}>
+              {hostel.has_vacancy ? "Apply" : "No vacancies"}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.saveButton, { backgroundColor: isSaved ? colors.primary : colors.inputBackground }]}
+            onPress={toggleWishlist}
+            disabled={savingToWishlist}
+          >
+            <Ionicons
+              name={isSaved ? "bookmark" : "bookmark-outline"}
+              size={24}
+              color={isSaved ? "#fff" : colors.textDark}
+            />
+          </TouchableOpacity>
+        </View>
+      )}
     </View>
   );
 }
@@ -302,6 +408,8 @@ const styles = StyleSheet.create({
   navArrow: {
     position: "absolute",
     padding: 8,
+    borderRadius: 20,
+    backgroundColor: "rgba(0, 0, 0, 0.55)",
     zIndex: 1,
   },
   leftArrow: {
@@ -312,9 +420,14 @@ const styles = StyleSheet.create({
   },
   imagePlaceholder: {
     flex: 1,
+    alignSelf: "stretch",
     justifyContent: "center",
     alignItems: "center",
+    borderRadius: 25,
+    overflow: "hidden",
   },
+  hostelPhoto: { width: "100%", height: "100%" },
+  photoStatus: { marginTop: 8, fontSize: 14 },
   pagination: {
     flexDirection: "row",
     justifyContent: "center",
@@ -417,6 +530,9 @@ const styles = StyleSheet.create({
     marginLeft: 4,
   },
   amenitiesContainer: {
+    marginBottom: 20,
+  },
+  mapSection: {
     marginBottom: 20,
   },
   amenitiesTitle: {

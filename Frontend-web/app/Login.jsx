@@ -1,3 +1,9 @@
+/**
+ * @fileoverview Shared sign-in screen for Frontend-web.
+ * Authenticates via JWT (`/api/token/`), fetches `/api/profile/` to determine user role,
+ * and routes tenants (`student`) vs landlords (`SuperAdmin`) to their home dashboards.
+ */
+
 import React, { useState, useMemo, useEffect } from "react";
 import {
   View,
@@ -11,20 +17,23 @@ import {
   Alert,
   ActivityIndicator,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { MaterialIcons } from "@expo/vector-icons";
 // keep Colors for fallback/default values
 import Colors from "../constants/Colors";
-import * as SecureStore from "expo-secure-store";
 import { useTheme } from "../contexts/ThemeContext";
+import { useAuth } from "../contexts/AuthContext";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import HeaderBack from "../components/HeaderBack";
-import { loginRequest, getProfile } from "./lib/api";
+import { loginRequest, Storage, clearAuthTokens } from "../lib/api";
+import { showAlert } from "../lib/dialogs";
 
 export default function Login() {
   const router = useRouter();
+  const { groupId, paymentReference, hostelForm, hostelId } = useLocalSearchParams();
   const theme = useTheme?.() || { colors: Colors };
   const colors = theme.colors || Colors;
+  const { refreshProfile } = useAuth();
   const insets = useSafeAreaInsets();
 
   const [email, setEmail] = useState("");
@@ -33,117 +42,88 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
-  // Load saved credential if present
+  // Migrate older sign-ins that stored the password alongside the email.
   useEffect(() => {
     let mounted = true;
-    (async () => {
-      try {
-        const stored = await SecureStore.getItemAsync("rememberedCredentials");
-        if (mounted && stored) {
-          try {
-            const parsed = JSON.parse(stored);
-            console.log("📱 Loaded remembered credentials:", { email: parsed?.email, hasPassword: !!parsed?.password });
-            if (parsed?.email) setEmail(parsed.email);
-            if (parsed?.password) setPassword(parsed.password);
-            setRememberMe(true);
-          } catch (e) {
-            console.log("⚠️ Failed to parse remembered credentials:", e);
+    async function loadRememberedEmail() {
+      let savedEmail = await Storage.getItem("rememberedEmail");
+      const legacy = await Storage.getItem("rememberedCredentials");
+      if (legacy !== null) {
+        await Storage.deleteItem("rememberedCredentials");
+        try {
+          const parsed = JSON.parse(legacy);
+          if (!savedEmail && typeof parsed?.email === "string" && parsed.email) {
+            savedEmail = parsed.email;
+            await Storage.setItem("rememberedEmail", savedEmail);
           }
-        } else {
-          console.log("ℹ️ No remembered credentials found");
+        } catch {
+          // A malformed legacy record can be discarded.
         }
-      } catch (e) {
-        console.log("❌ Error loading remembered credentials:", e);
       }
-    })();
-    return () => {
-      mounted = false;
-    };
+      if (mounted && savedEmail) {
+        setEmail(savedEmail);
+        setRememberMe(true);
+      }
+    }
+    loadRememberedEmail();
+    return () => { mounted = false; };
   }, []);
 
-  // Handle tenant login with backend authentication
+  // Handle login with backend JWT authentication
   const handleLogin = async () => {
-    console.log("🔐 LOGIN ATTEMPT");
-    console.log("Email:", email);
-    console.log("Password length:", password?.length || 0);
-    console.log("Remember me:", rememberMe);
-
-    // Basic validation
     if (!email || !password) {
-      console.log("❌ Validation failed: Missing credentials");
-      Alert.alert("Error: Missing Information", "Please enter both your email address and password to continue.");
+      showAlert("Missing Information", "Please enter both your email address and password to continue.");
       return;
     }
 
     try {
       setIsLoading(true);
-      console.log("📤 Sending login request to backend...");
-      console.log("Payload:", { email, password: "***hidden***" });
+      await loginRequest(email, password);
 
-      // Call the backend login API (backend expects 'username' field, but we pass email)
-      const response = await loginRequest(email, password);
-      
-      console.log("✅ Login successful!");
-      console.log("Response data:", {
-        hasAccess: !!response.access,
-        hasRefresh: !!response.refresh,
-        accessTokenLength: response.access?.length || 0,
-        refreshTokenLength: response.refresh?.length || 0,
-      });
+      // Sync AuthContext and inspect role
+      const profileData = await refreshProfile();
+      const userRole = profileData?.role;
 
-      // Fetch user profile to get role information
-      const profileRes = await getProfile();
-      const userRole = profileRes.data?.role;
-      console.log("🎯 User role from profile:", userRole);
-      console.log("Full profile data:", profileRes.data);
-
-      // Role MUST be defined before routing
-      if (userRole === undefined || userRole === null || userRole === "") {
-        console.log("❌ Role is undefined - cannot determine user type");
-        Alert.alert("Error", "Unable to determine user role. Please try logging in again.");
-        await SecureStore.deleteItemAsync("accessToken");
-        await SecureStore.deleteItemAsync("refreshToken");
+      if (!userRole) {
+        showAlert("Error", "Unable to determine user role. Please try logging in again.");
+        await clearAuthTokens();
         setIsLoading(false);
         return;
       }
 
-      // Handle remember me functionality
       try {
         if (rememberMe) {
-          const payload = JSON.stringify({ email, password });
-          await SecureStore.setItemAsync("rememberedCredentials", payload);
-          console.log("💾 Saved credentials for remember me");
+          await Storage.setItem("rememberedEmail", email);
         } else {
-          await SecureStore.deleteItemAsync("rememberedCredentials");
-          console.log("🗑️ Removed remembered credentials");
+          await Storage.deleteItem("rememberedEmail");
         }
       } catch (e) {
         console.log("⚠️ Error handling remember me:", e);
       }
 
-      // Route based on user role - only student and superAdmin are valid
       if (userRole === "SuperAdmin") {
-        console.log("🏠 Navigating to Super Admin Home...");
-        router.replace("/(super_admin)/Home");
+        if (hostelForm === "add") {
+          router.replace("/(super_admin)/AddHostel");
+        } else if (hostelForm === "edit" && typeof hostelId === "string" && /^\d+$/.test(hostelId)) {
+          router.replace({ pathname: "/(super_admin)/EditHostel", params: { id: hostelId } });
+        } else {
+          router.replace("/(super_admin)/Home");
+        }
       } else if (userRole === "student") {
-        console.log("🏠 Navigating to Tenant Home...");
-        router.replace("/(tenant)/Home");
+        if (typeof groupId === "string" && /^[0-9a-f-]{36}$/i.test(groupId)) {
+          router.replace({ pathname: "/Groupconfirmationpage", params: { groupId } });
+        } else if (typeof paymentReference === "string" && paymentReference) {
+          router.replace({ pathname: "/(tenant)/Payment", params: { reference: paymentReference } });
+        } else {
+          router.replace("/(tenant)/Home");
+        }
       } else {
-        console.log("❌ Unknown role:", userRole);
-        Alert.alert("Error", `Unknown user role: ${userRole}`);
-        await SecureStore.deleteItemAsync("accessToken");
-        await SecureStore.deleteItemAsync("refreshToken");
+        showAlert("Error", `Unknown user role: ${userRole}`);
+        await clearAuthTokens();
         setIsLoading(false);
         return;
       }
-
-      } catch (error) {
-      console.log("❌ LOGIN FAILED");
-      console.log("Error object:", error);
-      console.log("Error message:", error.message);
-      console.log("Error response:", error.response?.data);
-      console.log("Error status:", error.response?.status);
-
+    } catch (error) {
       let errorMessage = "Login failed. Please try again.";
       const data = error.response?.data;
       if (error.response?.status === 401) {
@@ -166,19 +146,25 @@ export default function Login() {
         errorMessage = error.message;
       }
 
-      console.log("Displaying error:", errorMessage);
-      Alert.alert("Login Failed", errorMessage);
+      showAlert("Login Failed", errorMessage);
     } finally {
       setIsLoading(false);
     }
   };
 
-  // create themed styles so UI adapts to light/dark
+  // create themed styles so UI adapts to light/dark and centers nicely on desktop web
   const styles = useMemo(
     () =>
       StyleSheet.create({
-        // push the screen content down a bit so header/back doesn't overlap
-        container: { flex: 1, padding: 20, justifyContent: "flex-start", paddingTop: 210, backgroundColor: colors.background },
+        container: {
+          flex: 1,
+          padding: 20,
+          justifyContent: "center",
+          width: "100%",
+          maxWidth: 460,
+          alignSelf: "center",
+          backgroundColor: colors.background,
+        },
         title: { fontSize: 22, fontWeight: "bold", textAlign: "center", color: colors.textDark },
         subtitle: { fontSize: 14, textAlign: "center", color: colors.muted, marginBottom: 30 },
         input: {
@@ -297,7 +283,7 @@ export default function Login() {
               >
                 {rememberMe && <MaterialIcons name="check" size={14} color="#fff" />}
               </TouchableOpacity>
-              <Text style={styles.rememberText}>Remember me</Text>
+              <Text style={styles.rememberText}>Remember my email</Text>
             </View>
             <TouchableOpacity onPress={() => router.push("/PasswordReset")}>
               <Text style={[styles.rememberText, { color: colors.primary, fontWeight: "600" }]}>Forgot Password?</Text>

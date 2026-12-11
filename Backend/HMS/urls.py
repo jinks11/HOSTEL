@@ -15,7 +15,10 @@ Including another URLconf
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
 from django.contrib import admin
-from django.urls import include, path
+from pathlib import Path
+
+from django.urls import include, path, re_path
+from .media import PrivateUploadView
 from rest_framework import permissions
 from drf_yasg.views import get_schema_view
 from drf_yasg import openapi
@@ -37,7 +40,6 @@ schema_view = get_schema_view(
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/', include('onboard.API.urls')),
-    path('onboard/', include('onboard.urls')),
     path('reports/', include('reports.API.urls')),
     path('swagger/', schema_view.with_ui('swagger', cache_timeout=0), name='schema-swagger-ui'),
     path('redoc/', schema_view.with_ui('redoc', cache_timeout=0), name='schema-redoc'),
@@ -47,5 +49,13 @@ urlpatterns = [
     path('', include('apply.API.urls')),
 ]
 
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+media_prefix = settings.MEDIA_URL.lstrip('/')
+urlpatterns += [
+    re_path(
+        rf'^{media_prefix}(?P<path>(?:contracts|signatures|student_IDs|landlord_signatures|ownership_docs|reports)/.+)$',
+        PrivateUploadView.as_view(),
+    ),
+]
+
+for folder in ('hostel_photos', 'profile_pics'):
+    urlpatterns += static(f'{settings.MEDIA_URL}{folder}/', document_root=Path(settings.MEDIA_ROOT) / folder)

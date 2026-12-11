@@ -1,433 +1,453 @@
-// app/(super_admin)/Analytics.jsx
-import React, { useState } from "react";
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from "react-native";
-import { useRouter } from "expo-router";
+/**
+ * @fileoverview Landlord Analytics screen (`/(super_admin)/Analytics`).
+ * Computes real occupancy across owned hostel blocks and displays monthly/yearly
+ * revenue breakdowns from `/apply/api/reports/financial/`.
+ */
+
+import React, { useState, useCallback, useMemo } from "react";
+import {
+  View,
+  Text,
+  StyleSheet,
+  TouchableOpacity,
+  ScrollView,
+  ActivityIndicator,
+  RefreshControl,
+} from "react-native";
+import { useFocusEffect } from "expo-router";
+import { useAvailabilityRefresh } from "../../components/useForegroundRefresh";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../contexts/ThemeContext";
-import LandlordBottomNav from "../../components/LandlordBottomNav";
-
-// Mock data - replace with actual API data
-const occupancyData = {
-  current: 85,
-  total: 120,
-  percentage: 71,
-  trend: "+5%", // compared to last month
-};
-
-const revenueData = {
-  thisMonth: "K 85,000",
-  lastMonth: "K 78,000",
-  trend: "+9%",
-  averagePerBedspace: "K 708",
-};
-
-const monthlyRevenue = [
-  { month: "Jun", amount: 72000 },
-  { month: "Jul", amount: 75000 },
-  { month: "Aug", amount: 78000 },
-  { month: "Sep", amount: 78000 },
-  { month: "Oct", amount: 85000 },
-];
-
-const occupancyByHostel = [
-  { name: "Zangalume BH", occupied: 28, total: 36, percentage: 78 },
-  { name: "Kalundu BH", occupied: 20, total: 24, percentage: 83 },
-  { name: "Kamloops BH", occupied: 35, total: 45, percentage: 78 },
-  { name: "Kalingalinga BH", occupied: 2, total: 15, percentage: 13 },
-];
-
-const timePeriods = ["Week", "Month", "Quarter", "Year"];
+import ResponsiveShell from "../../components/ResponsiveShell";
+import { getMyHostelBlocks, getFinancialReport } from "../../lib/api";
 
 export default function Analytics() {
-  const router = useRouter();
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
-  const [activePeriod, setActivePeriod] = useState("Month");
 
-  // Simple bar chart representation
-  const maxRevenue = Math.max(...monthlyRevenue.map(r => r.amount));
-  const chartHeight = 120;
+  const [period, setPeriod] = useState("monthly");
+  const [hostels, setHostels] = useState([]);
+  useAvailabilityRefresh(async (isCurrent) => {
+    const { data } = await getMyHostelBlocks();
+    if (isCurrent()) setHostels(data?.results || data || []);
+  });
+  const [report, setReport] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadAnalytics = useCallback(
+    async (isRefresh = false) => {
+      try {
+        if (isRefresh) setRefreshing(true);
+        else setLoading(true);
+
+        const [hostelRes, repRes] = await Promise.all([
+          getMyHostelBlocks().catch(() => ({ data: [] })),
+          getFinancialReport({ period }).catch(() => ({ data: null })),
+        ]);
+        const h = hostelRes?.data?.results || hostelRes?.data || [];
+        setHostels(Array.isArray(h) ? h : []);
+        setReport(repRes?.data || null);
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [period]
+  );
+
+  useFocusEffect(useCallback(() => {
+    loadAnalytics();
+  }, [loadAnalytics]));
+
+  const occupancySummary = useMemo(() => {
+    let total = 0;
+    let occupied = 0;
+    const perHostel = hostels.map((h) => {
+      const t = Number(h.total_bedspaces || 0);
+      const a = Number(h.available_bedspaces ?? 0);
+      const o = Number(h.occupied_bedspaces ?? Math.max(0, t - a));
+      total += t;
+      occupied += o;
+      return {
+        id: h.id,
+        name: h.name,
+        occupied: o,
+        offers: Number(h.outstanding_offers ?? 0),
+        signed: Number(h.signed_awaiting_payment ?? 0),
+        open: h.available_after_offers == null ? null : Number(h.available_after_offers),
+        total: t,
+        percentage: t > 0 ? Math.round((o / t) * 100) : 0,
+      };
+    });
+
+    return {
+      current: occupied,
+      open: perHostel.length > 0 && perHostel.every((hostel) => hostel.open !== null)
+        ? perHostel.reduce((sum, hostel) => sum + hostel.open, 0)
+        : null,
+      total,
+      percentage: total > 0 ? Math.round((occupied / total) * 100) : 0,
+      perHostel,
+    };
+  }, [hostels]);
+
+  const chartBars = useMemo(() => {
+    const entries = report?.breakdown_by_period || [];
+    if (!entries.length) return [];
+    const maxAmt = Math.max(
+      1,
+      ...entries.map((e) => Number(e.total_amount || 0))
+    );
+    return entries.map((e, idx) => {
+      const d = e.period ? new Date(e.period) : null;
+      const label =
+        d && !Number.isNaN(d.getTime())
+          ? period === "yearly"
+            ? String(d.getFullYear())
+            : d.toLocaleString("en-US", { month: "short" })
+          : `#${idx + 1}`;
+      const amount = Number(e.total_amount || 0);
+      return { label, amount, pct: amount / maxAmt };
+    });
+  }, [report, period]);
+
+  const totalRevenue = Number(report?.summary?.total_revenue || 0);
+  const totalPayments = Number(report?.summary?.total_payments || 0);
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top, backgroundColor: colors.background }]}>
-      {/* Header */}
-      <View style={styles.header}>
-        <View>
-          <Text style={[styles.title, { color: colors.textDark }]}>Analytics</Text>
-          <Text style={[styles.subtitle, { color: colors.textMuted }]}>Business insights & trends</Text>
-        </View>
-      </View>
-
-      {/* Time Period Selector */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.periodContainer}
-        contentContainerStyle={styles.periodContent}
+    <ResponsiveShell userType="super_admin">
+      <View
+        style={[
+          styles.container,
+          { paddingTop: insets.top, backgroundColor: colors.background },
+        ]}
       >
-        {timePeriods.map((period) => (
-          <TouchableOpacity
-            key={period}
-            style={[
-              styles.periodTab,
-              activePeriod === period && { backgroundColor: colors.primary },
-              { borderColor: colors.border },
-            ]}
-            onPress={() => setActivePeriod(period)}
-          >
-            <Text
-              style={[
-                styles.periodTabText,
-                { color: activePeriod === period ? "#fff" : colors.textDark },
-              ]}
-            >
-              {period}
+        <View style={styles.header}>
+          <View>
+            <Text style={[styles.subtitle, { color: colors.textMuted }]}>
+              Insights
             </Text>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
-
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={{ paddingBottom: 100 + insets.bottom }}
-        showsVerticalScrollIndicator={false}
-      >
-        {/* Occupancy Overview */}
-        <View style={styles.section}>
-          <Text style={[styles.sectionTitle, { color: colors.textDark }]}>Occupancy Overview</Text>
-          <View style={[styles.overviewCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <View style={styles.overviewHeader}>
-              <View>
-                <Text style={[styles.overviewLabel, { color: colors.textMuted }]}>Current Occupancy</Text>
-                <Text style={[styles.overviewValue, { color: colors.textDark }]}>
-                  {occupancyData.current} / {occupancyData.total}
-                </Text>
-                <Text style={[styles.overviewPercentage, { color: colors.primary }]}>
-                  {occupancyData.percentage}%
-                </Text>
-              </View>
-              <View style={[styles.trendBadge, { backgroundColor: "#10b98120" }]}>
-                <Ionicons name="trending-up" size={16} color="#10b981" />
-                <Text style={[styles.trendText, { color: "#10b981" }]}>{occupancyData.trend}</Text>
-              </View>
-            </View>
-            {/* Progress Bar */}
-            <View style={styles.progressBarContainer}>
-              <View style={[styles.progressBar, { backgroundColor: colors.border }]}>
-                <View
+            <Text style={[styles.title, { color: colors.textDark }]}>
+              Analytics
+            </Text>
+          </View>
+          <View style={styles.periodRow}>
+            {["monthly", "yearly"].map((p) => {
+              const active = period === p;
+              return (
+                <TouchableOpacity
+                  key={p}
                   style={[
-                    styles.progressFill,
+                    styles.periodChip,
                     {
-                      width: `${occupancyData.percentage}%`,
-                      backgroundColor: colors.primary,
+                      backgroundColor: active ? colors.primary : colors.card,
+                      borderColor: active ? colors.primary : colors.border,
                     },
                   ]}
-                />
-              </View>
-            </View>
+                  onPress={() => setPeriod(p)}
+                >
+                  <Text
+                    style={{
+                      color: active ? "#fff" : colors.textDark,
+                      fontWeight: "700",
+                      fontSize: 12,
+                    }}
+                  >
+                    {p === "monthly" ? "Monthly" : "Yearly"}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
           </View>
         </View>
 
-        {/* Revenue Overview */}
-        <View style={styles.section}>
-          <Text style={[styles.sectionTitle, { color: colors.textDark }]}>Revenue Overview</Text>
-          <View style={[styles.revenueCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <View style={styles.revenueRow}>
-              <View>
-                <Text style={[styles.revenueLabel, { color: colors.textMuted }]}>This Month</Text>
-                <Text style={[styles.revenueValue, { color: colors.textDark }]}>
-                  {revenueData.thisMonth}
-                </Text>
-              </View>
-              <View style={[styles.trendBadge, { backgroundColor: "#10b98120" }]}>
-                <Ionicons name="trending-up" size={16} color="#10b981" />
-                <Text style={[styles.trendText, { color: "#10b981" }]}>{revenueData.trend}</Text>
-              </View>
-            </View>
-            <View style={styles.revenueDetails}>
-              <View style={styles.revenueDetailItem}>
-                <Text style={[styles.revenueDetailLabel, { color: colors.textMuted }]}>Last Month</Text>
-                <Text style={[styles.revenueDetailValue, { color: colors.textDark }]}>
-                  {revenueData.lastMonth}
-                </Text>
-              </View>
-              <View style={styles.revenueDetailItem}>
-                <Text style={[styles.revenueDetailLabel, { color: colors.textMuted }]}>Avg per Bedspace</Text>
-                <Text style={[styles.revenueDetailValue, { color: colors.textDark }]}>
-                  {revenueData.averagePerBedspace}
-                </Text>
-              </View>
-            </View>
+        {loading ? (
+          <View style={styles.center}>
+            <ActivityIndicator size="large" color={colors.primary} />
           </View>
-        </View>
-
-        {/* Revenue Chart */}
-        <View style={styles.section}>
-          <Text style={[styles.sectionTitle, { color: colors.textDark }]}>Monthly Revenue Trend</Text>
-          <View style={[styles.chartCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <View style={styles.chartContainer}>
-              {monthlyRevenue.map((item, index) => {
-                const barHeight = (item.amount / maxRevenue) * chartHeight;
-                return (
-                  <View key={index} style={styles.barContainer}>
-                    <View style={styles.barWrapper}>
-                      <View
-                        style={[
-                          styles.bar,
-                          {
-                            height: barHeight,
-                            backgroundColor: colors.primary,
-                          },
-                        ]}
-                      />
-                    </View>
-                    <Text style={[styles.barLabel, { color: colors.textMuted }]}>{item.month}</Text>
-                    <Text style={[styles.barValue, { color: colors.textDark }]}>
-                      K {Math.round(item.amount / 1000)}k
+        ) : (
+          <ScrollView
+            contentContainerStyle={{ paddingBottom: 110 + insets.bottom }}
+            showsVerticalScrollIndicator={false}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => loadAnalytics(true)}
+                tintColor={colors.primary}
+              />
+            }
+          >
+            {/* Occupancy Overview */}
+            <View style={styles.section}>
+              <Text style={[styles.sectionTitle, { color: colors.textDark }]}>
+                Occupancy Overview
+              </Text>
+              <View
+                style={[
+                  styles.card,
+                  { backgroundColor: colors.card, borderColor: colors.border },
+                ]}
+              >
+                <View style={styles.overviewHeader}>
+                  <View>
+                    <Text
+                      style={[styles.overviewLabel, { color: colors.textMuted }]}
+                    >
+                      Paid bedspaces
+                    </Text>
+                    <Text
+                      style={[styles.overviewValue, { color: colors.textDark }]}
+                    >
+                      {occupancySummary.current} / {occupancySummary.total}
                     </Text>
                   </View>
-                );
-              })}
-            </View>
-          </View>
-        </View>
+                  <Text
+                    style={[
+                      styles.overviewPercentage,
+                      { color: colors.primary },
+                    ]}
+                  >
+                    {occupancySummary.percentage}%
+                  </Text>
+                </View>
 
-        {/* Occupancy by Hostel */}
-        <View style={styles.section}>
-          <Text style={[styles.sectionTitle, { color: colors.textDark }]}>Occupancy by Hostel</Text>
-          {occupancyByHostel.map((hostel, index) => (
-            <View
-              key={index}
-              style={[styles.hostelOccupancyCard, { backgroundColor: colors.card, borderColor: colors.border }]}
-            >
-              <View style={styles.hostelOccupancyHeader}>
-                <Text style={[styles.hostelName, { color: colors.textDark }]}>{hostel.name}</Text>
-                <Text style={[styles.hostelPercentage, { color: colors.primary }]}>
-                  {hostel.percentage}%
-                </Text>
-              </View>
-              <View style={styles.hostelOccupancyDetails}>
-                <Text style={[styles.hostelOccupancyText, { color: colors.textMuted }]}>
-                  {hostel.occupied} / {hostel.total} bedspaces
-                </Text>
-              </View>
-              <View style={styles.progressBarContainer}>
-                <View style={[styles.progressBar, { backgroundColor: colors.border }]}>
+                <View
+                  style={[styles.progressBar, { backgroundColor: colors.border }]}
+                >
                   <View
                     style={[
                       styles.progressFill,
                       {
-                        width: `${hostel.percentage}%`,
-                        backgroundColor: hostel.percentage > 70 ? "#10b981" : hostel.percentage > 40 ? "#f59e0b" : "#ef4444",
+                        width: `${occupancySummary.percentage}%`,
+                        backgroundColor: colors.primary,
                       },
                     ]}
                   />
                 </View>
+                {occupancySummary.open !== null && (
+                  <Text style={{ color: colors.textMuted, marginTop: 10 }}>
+                    {occupancySummary.open} bedspaces open after offers and signed contracts
+                  </Text>
+                )}
               </View>
             </View>
-          ))}
-        </View>
-      </ScrollView>
 
-      <LandlordBottomNav />
-    </View>
+            {/* Revenue Overview */}
+            <View style={styles.section}>
+              <Text style={[styles.sectionTitle, { color: colors.textDark }]}>
+                Revenue Overview
+              </Text>
+              <View
+                style={[
+                  styles.card,
+                  { backgroundColor: colors.card, borderColor: colors.border },
+                ]}
+              >
+                <View style={styles.overviewHeader}>
+                  <View>
+                    <Text
+                      style={[styles.overviewLabel, { color: colors.textMuted }]}
+                    >
+                      Total Collected ({report?.year || new Date().getFullYear()})
+                    </Text>
+                    <Text
+                      style={[styles.overviewValue, { color: colors.textDark }]}
+                    >
+                      K {totalRevenue.toLocaleString()}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.badge,
+                      { backgroundColor: "#10b98120" },
+                    ]}
+                  >
+                    <Text style={{ color: "#10b981", fontWeight: "700", fontSize: 12 }}>
+                      {totalPayments} payment(s)
+                    </Text>
+                  </View>
+                </View>
+
+                {chartBars.length > 0 ? (
+                  <View style={styles.chartRow}>
+                    {chartBars.map((bar, idx) => (
+                      <View key={idx} style={styles.chartCol}>
+                        <View style={styles.chartTrack}>
+                          <View
+                            style={[
+                              styles.chartBar,
+                              {
+                                height: Math.max(8, bar.pct * 100),
+                                backgroundColor: colors.primary,
+                              },
+                            ]}
+                          />
+                        </View>
+                        <Text
+                          style={[
+                            styles.chartLabel,
+                            { color: colors.textMuted },
+                          ]}
+                        >
+                          {bar.label}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : (
+                  <Text
+                    style={[styles.emptyHint, { color: colors.textMuted }]}
+                  >
+                    No completed payments in this period yet.
+                  </Text>
+                )}
+              </View>
+            </View>
+
+            {/* Occupancy by Property */}
+            <View style={styles.section}>
+              <Text style={[styles.sectionTitle, { color: colors.textDark }]}>
+                Occupancy by Property
+              </Text>
+              {occupancySummary.perHostel.length === 0 ? (
+                <View
+                  style={[
+                    styles.card,
+                    { backgroundColor: colors.card, borderColor: colors.border },
+                  ]}
+                >
+                  <Text style={{ color: colors.textMuted }}>
+                    No properties found.
+                  </Text>
+                </View>
+              ) : (
+                occupancySummary.perHostel.map((item) => (
+                  <View
+                    key={item.id}
+                    style={[
+                      styles.hostelCard,
+                      {
+                        backgroundColor: colors.card,
+                        borderColor: colors.border,
+                      },
+                    ]}
+                  >
+                    <View style={styles.hostelTop}>
+                      <Text
+                        style={[styles.hostelName, { color: colors.textDark }]}
+                      >
+                        {item.name}
+                      </Text>
+                      <Text
+                        style={[styles.hostelPct, { color: colors.primary }]}
+                      >
+                        {item.occupied}/{item.total} ({item.percentage}%)
+                      </Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.progressBar,
+                        { backgroundColor: colors.border },
+                      ]}
+                    >
+                      <View
+                        style={[
+                          styles.progressFill,
+                          {
+                            width: `${item.percentage}%`,
+                            backgroundColor:
+                              item.occupied === 0 ? "#10b981" : colors.primary,
+                          },
+                        ]}
+                      />
+                    </View>
+                    {item.open !== null && (
+                      <Text style={{ color: colors.textMuted, marginTop: 8 }}>
+                        {item.open} open / {item.offers} outstanding offers / {item.signed} signed awaiting payment
+                      </Text>
+                    )}
+                  </View>
+                ))
+              )}
+            </View>
+          </ScrollView>
+        )}
+      </View>
+    </ResponsiveShell>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
+  container: { flex: 1 },
+  center: { flex: 1, justifyContent: "center", alignItems: "center" },
   header: {
-    paddingHorizontal: 16,
-    paddingVertical: 16,
-  },
-  title: {
-    fontSize: 24,
-    fontWeight: "700",
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingHorizontal: 20,
+    paddingTop: 20,
+    paddingBottom: 16,
   },
   subtitle: {
-    fontSize: 14,
-    marginTop: 4,
-  },
-  periodContainer: {
-    maxHeight: 50,
-    marginBottom: 8,
-  },
-  periodContent: {
-    paddingHorizontal: 16,
-    gap: 8,
-  },
-  periodTab: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 20,
-    borderWidth: 1,
-  },
-  periodTabText: {
-    fontSize: 14,
+    fontSize: 12,
     fontWeight: "600",
+    textTransform: "uppercase",
+    letterSpacing: 1,
+    marginBottom: 4,
   },
-  scrollView: {
-    flex: 1,
-  },
-  section: {
-    marginBottom: 24,
-    paddingHorizontal: 16,
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: "700",
-    marginBottom: 12,
-  },
-  overviewCard: {
+  title: { fontSize: 26, fontWeight: "800" },
+  periodRow: { flexDirection: "row", gap: 8 },
+  periodChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 16,
     borderWidth: 1,
-    borderRadius: 12,
-    padding: 16,
+  },
+  section: { paddingHorizontal: 20, marginBottom: 22 },
+  sectionTitle: { fontSize: 17, fontWeight: "800", marginBottom: 10 },
+  card: {
+    borderWidth: 1,
+    borderRadius: 18,
+    padding: 18,
   },
   overviewHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
-    alignItems: "flex-start",
-    marginBottom: 16,
-  },
-  overviewLabel: {
-    fontSize: 14,
-    marginBottom: 4,
-  },
-  overviewValue: {
-    fontSize: 24,
-    fontWeight: "700",
-    marginBottom: 4,
-  },
-  overviewPercentage: {
-    fontSize: 18,
-    fontWeight: "600",
-  },
-  trendBadge: {
-    flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 12,
-    gap: 4,
+    marginBottom: 14,
   },
-  trendText: {
-    fontSize: 12,
-    fontWeight: "600",
-  },
-  progressBarContainer: {
+  overviewLabel: { fontSize: 12, fontWeight: "600", marginBottom: 4 },
+  overviewValue: { fontSize: 24, fontWeight: "800" },
+  overviewPercentage: { fontSize: 24, fontWeight: "800" },
+  badge: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12 },
+  progressBar: { height: 8, borderRadius: 4, overflow: "hidden" },
+  progressFill: { height: "100%", borderRadius: 4 },
+  chartRow: {
+    flexDirection: "row",
+    justifyContent: "space-around",
+    alignItems: "flex-end",
+    height: 130,
     marginTop: 8,
   },
-  progressBar: {
-    height: 8,
-    borderRadius: 4,
-    overflow: "hidden",
-  },
-  progressFill: {
-    height: "100%",
-    borderRadius: 4,
-  },
-  revenueCard: {
+  chartCol: { alignItems: "center", flex: 1 },
+  chartTrack: { height: 100, justifyContent: "flex-end" },
+  chartBar: { width: 18, borderRadius: 6 },
+  chartLabel: { fontSize: 11, fontWeight: "700", marginTop: 8 },
+  emptyHint: { fontSize: 13, marginTop: 6 },
+  hostelCard: {
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: 16,
     padding: 16,
+    marginBottom: 10,
   },
-  revenueRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    marginBottom: 16,
-  },
-  revenueLabel: {
-    fontSize: 14,
-    marginBottom: 4,
-  },
-  revenueValue: {
-    fontSize: 28,
-    fontWeight: "700",
-  },
-  revenueDetails: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    paddingTop: 16,
-    borderTopWidth: 1,
-    borderTopColor: "#f0f0f0",
-  },
-  revenueDetailItem: {
-    flex: 1,
-  },
-  revenueDetailLabel: {
-    fontSize: 12,
-    marginBottom: 4,
-  },
-  revenueDetailValue: {
-    fontSize: 16,
-    fontWeight: "600",
-  },
-  chartCard: {
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 16,
-  },
-  chartContainer: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    justifyContent: "space-around",
-    height: 180,
-    marginTop: 16,
-  },
-  barContainer: {
-    flex: 1,
-    alignItems: "center",
-  },
-  barWrapper: {
-    height: 120,
-    justifyContent: "flex-end",
-    marginBottom: 8,
-  },
-  bar: {
-    width: 30,
-    borderRadius: 4,
-    minHeight: 4,
-  },
-  barLabel: {
-    fontSize: 12,
-    marginBottom: 4,
-  },
-  barValue: {
-    fontSize: 10,
-    fontWeight: "600",
-  },
-  hostelOccupancyCard: {
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 16,
-    marginBottom: 12,
-  },
-  hostelOccupancyHeader: {
+  hostelTop: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 8,
+    marginBottom: 10,
   },
-  hostelName: {
-    fontSize: 16,
-    fontWeight: "600",
-  },
-  hostelPercentage: {
-    fontSize: 18,
-    fontWeight: "700",
-  },
-  hostelOccupancyDetails: {
-    marginBottom: 8,
-  },
-  hostelOccupancyText: {
-    fontSize: 14,
-  },
+  hostelName: { fontSize: 15, fontWeight: "700" },
+  hostelPct: { fontSize: 13, fontWeight: "700" },
 });
-
-
-
-

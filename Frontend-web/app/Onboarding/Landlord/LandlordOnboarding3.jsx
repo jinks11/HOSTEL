@@ -10,21 +10,21 @@ import {
   Platform,
   TextInput,
   Image,
-  Alert,
   Linking,
 } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { Redirect, useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
-import * as ImageManipulator from 'expo-image-manipulator';
 import HeaderBack from "../../../components/HeaderBack";
 import ProgressBar from "../../../components/ProgressBar";
 import { MaterialIcons } from "@expo/vector-icons";
 import { useTheme } from "../../../contexts/ThemeContext";
-import SignatureCanvas from 'react-native-signature-canvas';
+import { useLandlordDraft } from "../../../contexts/LandlordDraftContext";
+import SignaturePad from "../../../components/SignaturePad";
+import { showAlert } from "../../../lib/dialogs";
 
 export default function LandlordOnboarding3() {
   const router = useRouter();
-  const params = useLocalSearchParams();
+  const { params, updateDraft } = useLandlordDraft();
   const { colors } = useTheme();
 
   const [password, setPassword] = useState(params.password || "");
@@ -38,7 +38,7 @@ export default function LandlordOnboarding3() {
   const [signature, setSignature] = useState(params.signature || null);
   const [signatureAccepted, setSignatureAccepted] = useState(params.signatureAccepted === "true");
   const [showSignatureCanvas, setShowSignatureCanvas] = useState(false);
-  const [isProcessingImage, setIsProcessingImage] = useState(false);
+  const [signatureError, setSignatureError] = useState("");
   const [acceptedTerms, setAcceptedTerms] = useState(params.acceptedTerms === "true");
   
   const signatureRef = useRef();
@@ -93,74 +93,46 @@ export default function LandlordOnboarding3() {
     else setConfirmPasswordError("");
   };
 
-  // Signature functions
-  const handleSignatureDraw = (signatureBase64) => {
-    setSignature(signatureBase64);
+  const saveSignature = (uri) => {
+    setSignature(uri);
+    setSignatureAccepted(false);
+    setSignatureError("");
     setShowSignatureCanvas(false);
   };
 
-  const extractSignatureFromImage = async (imageUri) => {
-    setIsProcessingImage(true);
-    try {
-      // Process the image to extract signature
-      const processedImage = await ImageManipulator.manipulateAsync(
-        imageUri,
-        [
-          { resize: { width: 800 } }, // Resize for processing
-          { crop: { originX: 0, originY: 0, width: 800, height: 200 } }, // Extract top portion (where signature usually is)
-          { grayscale: {} }, // Convert to grayscale
-          { contrast: 1.5 }, // Increase contrast
-          { brightness: 0.2 }, // Adjust brightness
-        ],
-        { compress: 0.8, format: ImageManipulator.SaveFormat.PNG, base64: true }
-      );
-
-      setSignature(`data:image/png;base64,${processedImage.base64}`);
-      Alert.alert("Success", "Signature extracted from image successfully!");
-    } catch (error) {
-      console.error("Error processing image:", error);
-      Alert.alert("Error", "Failed to extract signature. Please try drawing it instead.");
-    } finally {
-      setIsProcessingImage(false);
-    }
-  };
-
   const pickSignatureImage = async () => {
-    let result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      allowsEditing: true,
-      aspect: [3, 1],
-      quality: 0.8,
-    });
+    setSignatureError("");
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ["images"],
+        allowsEditing: true,
+        aspect: [3, 1],
+        quality: 0.8,
+      });
+      if (result.canceled) return;
 
-    if (!result.canceled && result.assets && result.assets.length > 0) {
-      // Ask if they want to extract signature or use the full image
-      Alert.alert(
-        "Signature Extraction",
-        "Do you want to extract the signature from this image?",
-        [
-          {
-            text: "Extract Signature",
-            onPress: () => extractSignatureFromImage(result.assets[0].uri),
-          },
-          {
-            text: "Use Full Image",
-            onPress: () => setSignature(result.assets[0].uri),
-          },
-          {
-            text: "Cancel",
-            style: "cancel",
-          },
-        ]
-      );
+      const image = result.assets[0];
+      const mimeType = image.file?.type || image.mimeType;
+      const name = image.fileName || image.uri;
+      if (mimeType ? !["image/jpeg", "image/png"].includes(mimeType) : !/\.(jpe?g|png)$/i.test(name)) {
+        setSignatureError("Choose a JPEG or PNG signature image.");
+        return;
+      }
+      if ((image.file?.size || image.fileSize) > 5 * 1024 * 1024) {
+        setSignatureError("Choose an image no larger than 5 MB.");
+        return;
+      }
+
+      saveSignature(image.uri);
+    } catch {
+      setSignatureError("Could not open the image picker. Please try again.");
     }
   };
 
   const clearSignature = () => {
     setSignature(null);
-    if (signatureRef.current) {
-      signatureRef.current.clearSignature();
-    }
+    setSignatureAccepted(false);
+    setSignatureError("");
   };
 
   const handleNext = () => {
@@ -178,28 +150,31 @@ export default function LandlordOnboarding3() {
       return; 
     }
     if (!hasSignature) { 
-      Alert.alert("Signature Required", "Please provide your digital signature.");
+      setSignatureError("Please provide your digital signature.");
       return; 
     }
+    if (!signatureAccepted) {
+      setSignatureError("Confirm that this is your signature.");
+      return;
+    }
     if (!hasAcceptedTerms) { 
-      Alert.alert("Terms Required", "Please agree to the Terms and Conditions.");
+      showAlert("Terms Required", "Please agree to the Terms and Conditions.");
       return; 
     }
 
-    const nextParams = {
-      ...params,
+    updateDraft({
       password,
       password2: confirmPassword,
       signature,
       signatureAccepted: "true",
       acceptedTerms: "true",
-    };
+    });
 
     // If coming from review, go back to review; otherwise continue to next step
     if (params.fromReview === "true") {
-      router.replace({ pathname: "/Onboarding/Landlord/LandlordOnboarding4", params: nextParams });
+      router.replace("/Onboarding/Landlord/LandlordOnboarding4");
     } else {
-      router.push({ pathname: "/Onboarding/Landlord/LandlordOnboarding4", params: nextParams });
+      router.push("/Onboarding/Landlord/LandlordOnboarding4");
     }
   };
 
@@ -218,9 +193,12 @@ export default function LandlordOnboarding3() {
       passwordStrength.score >= 3 &&
       hasUniqueCharacters(password) &&
       signature !== null &&
+      signatureAccepted &&
       acceptedTerms
     );
   };
+
+  if (!params.email) return <Redirect href="/Onboarding/Landlord/LandlordOnboarding1" />;
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
@@ -264,7 +242,7 @@ export default function LandlordOnboarding3() {
           {passwordError ? <Text style={styles.errorText}>{passwordError}</Text> : null}
 
           {/* Password Strength Indicator */}
-          {password && (
+          {!!password && (
             <View style={styles.strengthContainer}>
               <View style={styles.strengthBar}>
                 <View
@@ -284,7 +262,7 @@ export default function LandlordOnboarding3() {
           )}
 
           {/* Password Requirements */}
-          {password && (
+          {!!password && (
             <View style={styles.requirementsContainer}>
               <Text style={styles.requirementsTitle}>Password must contain:</Text>
               <View style={styles.requirementItem}>
@@ -423,7 +401,7 @@ export default function LandlordOnboarding3() {
           {confirmPasswordError ? (
             <Text style={styles.errorText}>{confirmPasswordError}</Text>
           ) : null}
-          {confirmPassword && password === confirmPassword && !confirmPasswordError && (
+          {!!confirmPassword && password === confirmPassword && !confirmPasswordError && (
             <Text style={[styles.helpText, { color: "#10b981" }]}>Passwords match</Text>
           )}
 
@@ -448,7 +426,10 @@ export default function LandlordOnboarding3() {
                 signatureMode === "draw" && { backgroundColor: colors.primary + "20", borderColor: colors.primary },
                 { borderColor: colors.border },
               ]}
-              onPress={() => setSignatureMode("draw")}
+              onPress={() => {
+                setSignatureMode("draw");
+                setSignatureError("");
+              }}
             >
               <Text style={[styles.modeText, { color: signatureMode === "draw" ? colors.primary : colors.textDark }]}>
                 Draw Signature
@@ -460,7 +441,11 @@ export default function LandlordOnboarding3() {
                 signatureMode === "upload" && { backgroundColor: colors.primary + "20", borderColor: colors.primary },
                 { borderColor: colors.border },
               ]}
-              onPress={() => setSignatureMode("upload")}
+              onPress={() => {
+                setSignatureMode("upload");
+                setShowSignatureCanvas(false);
+                setSignatureError("");
+              }}
             >
               <Text style={[styles.modeText, { color: signatureMode === "upload" ? colors.primary : colors.textDark }]}>
                 Upload Signature
@@ -486,10 +471,11 @@ export default function LandlordOnboarding3() {
                 </TouchableOpacity>
               ) : showSignatureCanvas ? (
                 <View style={styles.signatureCanvasContainer}>
-                  <SignatureCanvas
+                  <SignaturePad
                     ref={signatureRef}
-                    onOK={handleSignatureDraw}
-                    onClear={() => setSignature(null)}
+                    onOK={saveSignature}
+                    onEmpty={() => setSignatureError("Draw your signature before saving.")}
+                    onClear={() => setSignatureError("")}
                     descriptionText="Sign above"
                     clearText="Clear"
                     confirmText="Save"
@@ -502,8 +488,7 @@ export default function LandlordOnboarding3() {
                     <TouchableOpacity
                       style={styles.signatureActionButton}
                       onPress={() => {
-                        if (signatureRef.current) signatureRef.current.clearSignature();
-                        setSignature(null);
+                        signatureRef.current?.clearSignature();
                       }}
                     >
                       <MaterialIcons name="delete" size={18} color="#ef4444" />
@@ -512,7 +497,7 @@ export default function LandlordOnboarding3() {
                     <TouchableOpacity
                       style={styles.signatureActionButton}
                       onPress={() => {
-                        if (signatureRef.current) signatureRef.current.readSignature();
+                        signatureRef.current?.readSignature();
                       }}
                     >
                       <MaterialIcons name="check-circle" size={18} color={colors.primary} />
@@ -546,29 +531,14 @@ export default function LandlordOnboarding3() {
           ) : (
             <>
               {!signature ? (
-                <TouchableOpacity 
-                  style={styles.uploadButton} 
-                  onPress={pickSignatureImage}
-                  disabled={isProcessingImage}
-                >
-                  {isProcessingImage ? (
-                    <>
-                      <MaterialIcons name="hourglass-empty" size={36} color={colors.textMuted} />
-                      <Text style={[styles.placeholderText, { color: colors.textMuted }]}>
-                        Processing image...
-                      </Text>
-                    </>
-                  ) : (
-                    <>
-                      <MaterialIcons name="cloud-upload" size={36} color={colors.textMuted} />
-                      <Text style={[styles.placeholderText, { color: colors.textMuted }]}>
-                        Tap to upload signature image
-                      </Text>
-                      <Text style={[styles.uploadSubtext, { color: colors.textMuted }]}>
-                        JPG or PNG format • Signature will be extracted automatically
-                      </Text>
-                    </>
-                  )}
+                <TouchableOpacity style={styles.uploadButton} onPress={pickSignatureImage}>
+                  <MaterialIcons name="cloud-upload" size={36} color={colors.textMuted} />
+                  <Text style={[styles.placeholderText, { color: colors.textMuted }]}>
+                    Tap to upload signature image
+                  </Text>
+                  <Text style={[styles.uploadSubtext, { color: colors.textMuted }]}>
+                    JPEG or PNG, up to 5 MB
+                  </Text>
                 </TouchableOpacity>
               ) : (
                 <View style={styles.signaturePreviewContainer}>
@@ -587,6 +557,8 @@ export default function LandlordOnboarding3() {
               )}
             </>
           )}
+
+          {signatureError ? <Text accessibilityRole="alert" style={styles.errorText}>{signatureError}</Text> : null}
 
           {/* Signature Acceptance Checkbox */}
           <TouchableOpacity

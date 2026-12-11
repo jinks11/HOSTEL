@@ -4,6 +4,7 @@ import { WebLayout } from "../../components/WebNavigation";
 const isWeb = Platform.OS === "web";
 
 // app/Home.jsx
+import { useForegroundRefresh } from "../../components/useForegroundRefresh";
 import React, { useState, useEffect } from "react";
 import {
   View,
@@ -33,7 +34,7 @@ import {
   getNotificationCount,
   getMyApplications,
   getNotifications,
-} from "../lib/api";
+} from "../../lib/api";
 
 const { width } = Dimensions.get("window");
 
@@ -259,6 +260,13 @@ export default function Home() {
       fetchHomeData();
     }, [])
   );
+
+  useForegroundRefresh(async () => {
+    try {
+      const { data } = await getNotificationCount();
+      setNotificationCount(data.unread_count);
+    } catch { /* Keep the current count while offline. */ }
+  });
 
   const fetchHomeData = async () => {
     try {

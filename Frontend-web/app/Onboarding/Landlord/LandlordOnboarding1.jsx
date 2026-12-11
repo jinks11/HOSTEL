@@ -11,16 +11,17 @@ import {
   KeyboardAvoidingView,
   TextInput,
 } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import HeaderBack from "../../../components/HeaderBack";
 import ProgressBar from "../../../components/ProgressBar";
 import { MaterialIcons } from "@expo/vector-icons";
 import { useTheme } from "../../../contexts/ThemeContext";
+import { useLandlordDraft } from "../../../contexts/LandlordDraftContext";
 
 export default function LandlordOnboarding1() {
   const router = useRouter();
-  const params = useLocalSearchParams();
+  const { params, updateDraft } = useLandlordDraft();
   const { colors } = useTheme();
 
   const [name, setName] = useState(params.name || "");
@@ -46,7 +47,7 @@ export default function LandlordOnboarding1() {
 
   const pickImage = async () => {
     let result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      mediaTypes: ["images"],
       allowsEditing: true,
       aspect: [1, 1],
       quality: 0.5,
@@ -121,7 +122,7 @@ export default function LandlordOnboarding1() {
             <TouchableOpacity style={styles.takeBtn} onPress={takePicture}>
               <Text style={styles.takeBtnText}>Take Picture</Text>
             </TouchableOpacity>
-            {profileImage && (
+            {!!profileImage && (
               <View style={styles.imageContainer}>
                 <Image source={{ uri: profileImage }} style={styles.profilePreview} />
                 <TouchableOpacity 
@@ -252,8 +253,7 @@ export default function LandlordOnboarding1() {
             style={[styles.next, { backgroundColor: isFormValid() ? colors.primary : colors.border, opacity: isFormValid() ? 1 : 0.6 }]}
             onPress={() => {
               if (!isFormValid()) return;
-              const nextParams = {
-                ...params,
+              updateDraft({
                 name,
                 nrc: idType === "nrc" ? nrc : "",
                 passport: idType === "passport" ? passport : "",
@@ -262,12 +262,12 @@ export default function LandlordOnboarding1() {
                 phone,
                 email,
                 profile_picture: profileImage,
-              };
+              });
               // If coming from review, go back to review; otherwise continue to next step
               if (params.fromReview === "true") {
-                router.replace({ pathname: "/Onboarding/Landlord/LandlordOnboarding4", params: nextParams });
+                router.replace("/Onboarding/Landlord/LandlordOnboarding4");
               } else {
-                router.push({ pathname: "/Onboarding/Landlord/LandlordOnboarding2", params: nextParams });
+                router.push("/Onboarding/Landlord/LandlordOnboarding2");
               }
             }}
             disabled={!isFormValid()}

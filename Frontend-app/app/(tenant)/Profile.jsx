@@ -13,8 +13,10 @@ import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../contexts/ThemeContext";
 import BottomNav from "../../components/BottomNav";
+import { enableDevicePush } from "../../services/push";
+import { unregisterPushDevice } from "../../services/api";
 import QuickSettingsModal from "../../components/QuickSettingsModal";
-import { getProfile, changePassword, logoutRequest } from "../../services/api";
+import { getNotificationPreferences, updateNotificationPreferences, getProfile, changePassword, logoutRequest } from "../../services/api";
 
 export default function Profile() {
   const router = useRouter();
@@ -47,7 +49,9 @@ export default function Profile() {
     try {
       setLoading(true);
       setError(null);
-      const res = await getProfile();
+      const [res, prefs] = await Promise.all([getProfile(), getNotificationPreferences()]);
+      setNotificationsEnabled(prefs.data.in_app_notifications);
+      setEmailUpdates(prefs.data.email_notifications);
       console.log("Profile data:", res.data);
       setProfileData(res.data);
     } catch (err) {
@@ -88,13 +92,22 @@ export default function Profile() {
     );
   };
 
+  const savePreference = async (field, value, setter) => {
+    try {
+      const response = await updateNotificationPreferences({ [field]: value });
+      setter(response.data[field]);
+    } catch {
+      setError("Could not save your notification preferences.");
+    }
+  };
+
   const handleQuickSettingChange = (settingId, value) => {
     switch (settingId) {
       case "notifications":
-        setNotificationsEnabled(value);
+        savePreference("in_app_notifications", value, setNotificationsEnabled);
         break;
       case "emailUpdates":
-        setEmailUpdates(value);
+        savePreference("email_notifications", value, setEmailUpdates);
         break;
       case "isDarkMode":
         toggleTheme();
@@ -126,15 +139,23 @@ export default function Profile() {
   ];
 
   const settingsItems = [
+    { id: "device", title: "Android device alerts", subtitle: "Manage alerts when the app is closed",
+      type: "chevron", icon: "notifications-outline",
+      action: () => Alert.alert("Device alerts", "Choose how to receive updates on this device.", [
+        { text: "Cancel", style: "cancel" },
+        { text: "Turn off", onPress: () => unregisterPushDevice().then(() => Alert.alert("Device alerts off")).catch(() => Alert.alert("Could not update device alerts")) },
+        { text: "Turn on", onPress: () => enableDevicePush().then(() => Alert.alert("Device alerts on")).catch(e => Alert.alert("Device alerts", e.response?.data?.detail || e.message)) },
+      ]) },
+    { id: "history", title: "Payment history", type: "chevron", icon: "receipt-outline",
+      action: () => router.push("/(tenant)/PaymentHistory") },
     {
       id: "notifications",
-      title: "Push Notifications",
-      subtitle: "Receive alerts for payments, maintenance & events (Coming soon)",
+      title: "In-app notifications",
+      subtitle: "Show rent and hostel updates in your inbox",
       type: "toggle",
       icon: "notifications-outline",
       value: notificationsEnabled,
-      disabled: true,
-      action: () => setNotificationsEnabled(!notificationsEnabled),
+      action: () => handleQuickSettingChange("notifications", !notificationsEnabled),
     },
     {
       id: "darkMode",
@@ -148,12 +169,11 @@ export default function Profile() {
     {
       id: "emailUpdates",
       title: "Email Updates",
-      subtitle: "Receive marketing and service updates (Coming soon)",
+      subtitle: "Receive hostel updates by email",
       type: "toggle",
       icon: "mail-outline",
       value: emailUpdates,
-      disabled: true,
-      action: () => setEmailUpdates(!emailUpdates),
+      action: () => handleQuickSettingChange("emailUpdates", !emailUpdates),
     },
   ];
 
@@ -314,7 +334,7 @@ export default function Profile() {
                 {profileData?.name || `${profileData?.first_name || ""} ${profileData?.last_name || ""}`.trim() || "User"}
               </Text>
               <Text style={[styles.profileStatus, { color: colors.textMuted }]}>
-                Verified Student{profileData?.university ? " at " + profileData.university : ""}
+                Tenant
               </Text>
             </View>
           </View>

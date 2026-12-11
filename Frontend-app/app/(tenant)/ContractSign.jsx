@@ -14,7 +14,7 @@ import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons, MaterialIcons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../contexts/ThemeContext";
-import { getAuthToken, API_BASE } from "../../services/api";
+import { getAuthToken, API_BASE, loadPrivateImage } from "../../services/api";
 import BottomNav from "../../components/BottomNav";
 import SignatureCanvas from 'react-native-signature-canvas';
 
@@ -26,6 +26,7 @@ export default function ContractSign() {
   
   const [loading, setLoading] = useState(true);
   const [contract, setContract] = useState(null);
+  const [landlordSignature, setLandlordSignature] = useState(null);
   const [step, setStep] = useState(1); // 1: Review, 2: Fill, 3: Sign
   const [formData, setFormData] = useState({
     start_date: "",
@@ -35,7 +36,7 @@ export default function ContractSign() {
   const [endDate, setEndDate] = useState(null);
   const [showStartPicker, setShowStartPicker] = useState(false);
   const [showEndPicker, setShowEndPicker] = useState(false);
-  const [stayMonths, setStayMonths] = useState(null);
+
   const [signature, setSignature] = useState(null);
   const [showSignatureCanvas, setShowSignatureCanvas] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -72,19 +73,17 @@ export default function ContractSign() {
 
       const contractData = await response.json();
       setContract(contractData);
+      setLandlordSignature(await loadPrivateImage(contractData.application?.block?.landlord_signature).catch(() => null));
 
       // seed dates from contract if present
-      const seededStart = contractData.start_date ? new Date(contractData.start_date) : null;
-      const seededEnd = contractData.end_date ? new Date(contractData.end_date) : null;
+      const seededStart = contractData.start_date ? new Date(`${contractData.start_date}T00:00:00`) : null;
+      const seededEnd = contractData.end_date ? new Date(`${contractData.end_date}T00:00:00`) : null;
       setStartDate(seededStart);
       setEndDate(seededEnd);
       setFormData({
         start_date: contractData.start_date || "",
         end_date: contractData.end_date || "",
       });
-      if (seededStart && seededEnd) {
-        setStayMonths(calculateMonths(seededStart, seededEnd));
-      }
     } catch (e) {
       console.error("Failed to fetch contract:", e);
       Alert.alert("Error", "Failed to load contract");
@@ -136,14 +135,10 @@ export default function ContractSign() {
       setShowStartPicker(false);
       setStartDate(currentDate);
       setFormData((prev) => ({ ...prev, start_date: formatDate(currentDate) }));
-      if (endDate) {
-        setStayMonths(calculateMonths(currentDate, endDate));
-      }
     } else {
       const base = startDate ? normalizeDate(startDate) : today;
-      const minEnd = addDays(base, 30);
-      if (currentDate < minEnd) {
-        Alert.alert("Invalid date", "End date must be at least 30 days after the start date.");
+      if (currentDate <= base) {
+        Alert.alert("Invalid date", "End date must be after the start date.");
         setShowEndPicker(false);
         return;
       }
@@ -151,21 +146,15 @@ export default function ContractSign() {
       setShowEndPicker(false);
       setEndDate(currentDate);
       setFormData((prev) => ({ ...prev, end_date: formatDate(currentDate) }));
-      if (startDate) {
-        setStayMonths(calculateMonths(startDate, currentDate));
-      }
     }
   };
 
   const calculateMonths = (start, end) => {
-    if (!start || !end) return null;
-    const msInDay = 1000 * 60 * 60 * 24;
-    const startCopy = new Date(start);
-    const endCopy = new Date(end);
-    startCopy.setHours(0, 0, 0, 0);
-    endCopy.setHours(0, 0, 0, 0);
-    const diffDays = Math.max(0, (endCopy - startCopy) / msInDay);
-    return Math.max(1, Math.ceil(diffDays / 30));
+    if (!start || !end || end <= start) return null;
+    const months = (end.getFullYear() - start.getFullYear()) * 12 + end.getMonth() - start.getMonth();
+    const lastDay = new Date(end.getFullYear(), end.getMonth() + 1, 0).getDate();
+    const anniversaryDay = Math.min(start.getDate(), lastDay);
+    return Math.max(1, months + (end.getDate() > anniversaryDay ? 1 : 0));
   };
 
   const saveFormData = async () => {
@@ -187,13 +176,10 @@ export default function ContractSign() {
       return;
     }
 
-    const minEnd = addDays(start, 30);
-    if (end < minEnd) {
-      Alert.alert("Validation", "End date must be at least 30 days after the start date.");
+    if (end <= start) {
+      Alert.alert("Validation", "End date must be after the start date.");
       return;
     }
-
-    const months = stayMonths || calculateMonths(start, end);
 
     try {
       const baseUrl = API_BASE || "http://localhost:8000";
@@ -208,7 +194,6 @@ export default function ContractSign() {
         body: JSON.stringify({
           start_date: formData.start_date,
           end_date: formData.end_date,
-          stay_duration_months: months,
         }),
       });
 
@@ -347,6 +332,7 @@ export default function ContractSign() {
   }
 
   const pricePerMonth = Number(contract.application?.block?.bedspace_price || 0);
+  const stayMonths = calculateMonths(startDate, endDate);
   const totalAmount = stayMonths && pricePerMonth ? (pricePerMonth * stayMonths).toFixed(2) : null;
 
   return (
@@ -471,11 +457,11 @@ export default function ContractSign() {
                 </Text>
               </View>
 
-              {contract.application?.block?.landlord_signature && (
+              {landlordSignature && (
                 <View style={[styles.infoGroup, { borderBottomColor: colors.border }]}>
                   <Text style={[styles.infoLabel, { color: colors.textMuted }]}>Landlord Signature</Text>
                   <Image
-                    source={{ uri: contract.application?.block?.landlord_signature }}
+                    source={{ uri: landlordSignature }}
                     style={styles.signatureImage}
                     resizeMode="contain"
                   />
@@ -752,7 +738,7 @@ export default function ContractSign() {
           value={endDate || new Date()}
           mode="date"
           display="calendar"
-          minimumDate={addDays(startDate || new Date(), 30)}
+          minimumDate={addDays(startDate || new Date(), 1)}
           onChange={(event, date) => handleDateChange("end", event, date)}
         />
       )}

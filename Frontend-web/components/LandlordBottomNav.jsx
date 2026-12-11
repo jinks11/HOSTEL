@@ -1,6 +1,6 @@
 // components/LandlordBottomNav.jsx
 import React from "react";
-import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
+import { View, Text, TouchableOpacity, StyleSheet, Platform, useWindowDimensions } from "react-native";
 import { useRouter, usePathname } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -8,61 +8,62 @@ import { useTheme } from "../contexts/ThemeContext";
 
 export default function LandlordBottomNav() {
   const router = useRouter();
-    const pathname = usePathname();
-    const insets = useSafeAreaInsets();
-    const { colors } = useTheme();
-    
-    // Debug log to see current pathname
-    console.log("Current pathname:", pathname);
-  
-    const tabs = [
-    { name: "Home", path: "/Home", icon: "home-outline" },
-    { name: "Hostels", path: "/Hostels", icon: "business-outline" },
-    { name: "Applications", path: "/Applications", icon: "checkmark-circle-outline" },
-    { name: "Payments", path: "/Payments", icon: "card-outline" },
-    { name: "Profile", path: "/Profile", icon: "person-outline" },
-    ];
-  
-    // Function to check if a tab is active
-    const isActive = (tabPath) => {
-      // Handle different possible path formats
-      const normalizedPathname = pathname.replace(/\/$/, ''); // Remove trailing slash
-      const normalizedTabPath = tabPath.replace(/\/$/, ''); // Remove trailing slash
-      
-      return normalizedPathname === normalizedTabPath || 
-             normalizedPathname === normalizedTabPath + "/" ||
-             (tabPath === "/Search" && (normalizedPathname === "" || normalizedPathname === "/"));
-    };
-  
-    return (
-      <View style={[styles.navbar, { paddingBottom: insets.bottom + 8, backgroundColor: colors.background, borderColor: colors.border }]}>
-        {tabs.map((tab) => (
-          <TouchableOpacity
-            key={tab.name}
-            onPress={() => router.push(tab.path)}
-            style={styles.tab}
-          >
-            <Ionicons
-              name={tab.icon}
-              size={24}
-              color={isActive(tab.path) ? colors.primary : colors.textMuted}
-              style={styles.icon}
-            />
-            <Text
-              style={[
-                styles.tabText,
-                { color: isActive(tab.path) ? colors.primary : colors.textMuted },
-                isActive(tab.path) && styles.activeText,
-              ]}
-            >
-              {tab.name}
-            </Text>
-            {isActive(tab.path) && <View style={[styles.activeIndicator, { backgroundColor: colors.primary }]} />}
-          </TouchableOpacity>
-        ))}
-      </View>
-    );
+  const pathname = usePathname();
+  const insets = useSafeAreaInsets();
+  const { colors } = useTheme();
+  const { width } = useWindowDimensions();
+
+  // Desktop web displays the persistent sidebar instead of bottom tabs
+  if (Platform.OS === "web" && width > 768) {
+    return null;
   }
+
+  const tabs = [
+    { name: "Home", path: "/(super_admin)/Home", match: "/Home", icon: "home-outline" },
+    { name: "Hostels", path: "/(super_admin)/Hostels", match: "/Hostels", icon: "business-outline" },
+    { name: "Requests", path: "/(super_admin)/Applications", match: "/Applications", icon: "checkmark-circle-outline" },
+    { name: "Payments", path: "/(super_admin)/Payments", match: "/Payments", icon: "card-outline" },
+    { name: "Profile", path: "/(super_admin)/Profile", match: "/Profile", icon: "person-outline" },
+  ];
+
+  // Function to check if a tab is active
+  const isActive = (tab) => {
+    const normalizedPathname = pathname.replace(/\/$/, "");
+    return (
+      normalizedPathname === tab.match ||
+      normalizedPathname.endsWith(tab.match)
+    );
+  };
+
+  return (
+    <View style={[styles.navbar, { paddingBottom: insets.bottom + 8, backgroundColor: colors.background, borderColor: colors.border }]}>
+      {tabs.map((tab) => (
+        <TouchableOpacity
+          key={tab.name}
+          onPress={() => router.push(tab.path)}
+          style={styles.tab}
+        >
+          <Ionicons
+            name={tab.icon}
+            size={24}
+            color={isActive(tab) ? colors.primary : colors.textMuted}
+            style={styles.icon}
+          />
+          <Text
+            style={[
+              styles.tabText,
+              { color: isActive(tab) ? colors.primary : colors.textMuted },
+              isActive(tab) && styles.activeText,
+            ]}
+          >
+            {tab.name}
+          </Text>
+          {isActive(tab) && <View style={[styles.activeIndicator, { backgroundColor: colors.primary }]} />}
+        </TouchableOpacity>
+      ))}
+    </View>
+  );
+}
   
   const styles = StyleSheet.create({
     navbar: {

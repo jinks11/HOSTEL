@@ -1,71 +1,40 @@
+from django.db import IntegrityError, transaction
 from django.test import TestCase
-from django.core.exceptions import ValidationError
-from ..models import User, HostelBlock, Room, Bedspace
+
+from apply.models import Application, STATUS_PAID
+from onboard.models import Bedspace, HostelBlock, Room, User
+
 
 class BedspaceModelTests(TestCase):
-    def setUp(self):
-        self.manager = User.objects.create_user(
-            email='manager@example.com', password='managerpass', name='Manager',role='SuperAdmin'
+    @classmethod
+    def setUpTestData(cls):
+        cls.landlord = User.objects.create_user('manager@example.test', role='SuperAdmin')
+        cls.block = HostelBlock.objects.create(name='Hostel', landlord=cls.landlord, total_bedspaces=2)
+        cls.room = Room.objects.create(block=cls.block, label='101')
+        cls.bed = Bedspace.objects.create(room=cls.room, label='1')
+
+    def test_room_labels_are_unique_per_hostel(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Room.objects.create(block=self.block, label='101')
+        other = HostelBlock.objects.create(name='Other hostel', landlord=self.landlord, total_bedspaces=1)
+        self.assertEqual(Room.objects.create(block=other, label='101').label, '101')
+
+    def test_bed_labels_are_unique_per_room(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Bedspace.objects.create(room=self.room, label='1')
+        other_room = Room.objects.create(block=self.block, label='102')
+        self.assertEqual(Bedspace.objects.create(room=other_room, label='1').label, '1')
+
+    def test_bed_accepts_a_new_assignment_after_the_previous_tenant_leaves(self):
+        tenant = User.objects.create_user('tenant@example.test')
+        other = User.objects.create_user('other@example.test')
+        application = Application.objects.create(
+            block=self.block, applicant=tenant, status=STATUS_PAID, bedspace=self.bed,
         )
-        self.block = HostelBlock.objects.create(
-            name='Test Block', location='Test Location', room_count=2, gender_policy='co', manager=self.manager
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Application.objects.create(block=self.block, applicant=other, status=STATUS_PAID, bedspace=self.bed)
+        application.leave_hostel()
+        new_assignment = Application.objects.create(
+            block=self.block, applicant=other, status=STATUS_PAID, bedspace=self.bed,
         )
-
-    def test_first_occupant_sets_room_gender_and_prevents_opposite(self):
-        room = Room.objects.create(block=self.block, room_number='101', capacity=4, price_per_month=500.00)
-        b1 = Bedspace.objects.create(room=room, bed_number='1')
-        b2 = Bedspace.objects.create(room=room, bed_number='2')
-
-        male = User.objects.create_user(
-            email='male@example.com', password='male123', name='Male User', gender='male', role='student'
-        )
-        b1.occupant = male
-        b1.save()
-
-        room.refresh_assigned_gender()
-        self.assertEqual(room.assigned_gender, 'male')
-
-        female = User.objects.create_user(
-            email='female@example.com', password='female123', name='Female User', gender='female', role='student'
-        )
-        b2.occupant = female
-        with self.assertRaises(ValidationError) as context:
-            b2.save()
-
-    def test_capacity_enforced(self):
-        room = Room.objects.create(block=self.block, room_number='102', capacity=1, price_per_month=400.00)
-        b1 = Bedspace.objects.create(room=room, bed_number='1')
-        b2 = Bedspace.objects.create(room=room, bed_number='2')
-
-        user1 = User.objects.create_user(
-            email='user1@example.com', password='user1pass', name='User One', gender='male', role='student'
-        )
-        user2 = User.objects.create_user(
-            email='user2@example.com', password='user2pass', name='User Two', gender='male', role='student'
-        )
-
-        b1.occupant = user1
-        b1.save()
-        room.refresh_assigned_gender()
-        self.assertEqual(room.assigned_gender, 'male')
-
-        b2.occupant = user2
-        with self.assertRaises(ValidationError) as context:
-            b2.save()
-
-    def test_freeing_updates_assigned_gender(self):
-        room = Room.objects.create(block=self.block, room_number='103', capacity=2, price_per_month=600.00)
-        b1 = Bedspace.objects.create(room=room, bed_number='1')
-        male = User.objects.create_user(
-            email='male@example.com', password='male123', name='Male User', gender='male', role='student'
-        )
-
-        b1.occupant = male
-        b1.save()
-        room.refresh_assigned_gender()
-        self.assertEqual(room.assigned_gender, 'male')
-
-        b1.occupant = None
-        b1.save()
-        room.refresh_assigned_gender()
-        self.assertIsNone(room.assigned_gender)
+        self.assertEqual(self.bed.assignment, new_assignment)

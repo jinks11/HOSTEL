@@ -1,0 +1,6 @@
+{
+  "name": "@hms/router-query-string",
+  "version": "1.0.0",
+  "main": "index.js",
+  "private": true
+}

@@ -1,11 +1,20 @@
-import React, { useState, useEffect } from "react";
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, ActivityIndicator, RefreshControl, ScrollView, Image, Alert, Modal, TextInput } from "react-native";
-import { useRouter } from "expo-router";
+import React, { useCallback, useState } from "react";
+import { View, Text, StyleSheet, Platform, FlatList, TouchableOpacity, ActivityIndicator, RefreshControl, ScrollView, Image, Modal, TextInput } from "react-native";
+import { useFocusEffect, useRouter } from "expo-router";
+import TenantRenewal from "../../components/TenantRenewal";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../contexts/ThemeContext";
-import { getMyApplications, getAuthToken, API_BASE } from "../lib/api";
-import BottomNav from "../../components/BottomNav";
+import {
+  acceptApplication,
+  cancelApplication as cancelApplicationRequest,
+  declineApplication,
+  getApiError,
+  getMyApplications,
+  getSignedContractPdf,
+} from "../../lib/api";
+import { showAlert, showConfirm } from "../../lib/dialogs";
+import ResponsiveShell from "../../components/ResponsiveShell";
 
 export default function Applications() {
   const router = useRouter();
@@ -17,13 +26,10 @@ export default function Applications() {
   const [refreshing, setRefreshing] = useState(false);
   const [filterStatus, setFilterStatus] = useState("all");
   const [processingId, setProcessingId] = useState(null);
+  const [openingContract, setOpeningContract] = useState(false);
   const [rejectModal, setRejectModal] = useState({ visible: false, appId: null, reason: "" });
 
-  useEffect(() => {
-    fetchApplications();
-  }, []);
-
-  const fetchApplications = async () => {
+  const fetchApplications = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
@@ -36,7 +42,9 @@ export default function Applications() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useFocusEffect(useCallback(() => { fetchApplications(); }, [fetchApplications]));
 
   const onRefresh = async () => {
     try {
@@ -51,176 +59,84 @@ export default function Applications() {
     }
   };
 
-  const cancelApplication = async (applicationId) => {
-    return new Promise((resolve) => {
-      Alert.alert(
-        "Cancel Application",
-        "Are you sure you want to cancel this application? You can reapply later.",
-        [
-          {
-            text: "No",
-            onPress: () => resolve(),
-            style: "cancel",
-          },
-          {
-            text: "Yes, Cancel",
-            onPress: async () => {
-              try {
-                const baseUrl = API_BASE || "http://localhost:8000";
-                await fetch(
-                  `${baseUrl}/apply/application/${applicationId}/cancel/`,
-                  {
-                    method: "POST",
-                    headers: {
-                      "Content-Type": "application/json",
-                      Authorization: `Bearer ${await getAuthToken()}`,
-                    },
-                  }
-                );
+  const openSignedContract = async (contractId) => {
+    const pdfTab = window.open("about:blank", "_blank");
+    if (pdfTab) pdfTab.opener = null;
+    setOpeningContract(true);
+    try {
+      const { data } = await getSignedContractPdf(contractId);
+      const url = URL.createObjectURL(data);
+      if (pdfTab && !pdfTab.closed) {
+        pdfTab.location.replace(url);
+      } else {
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `contract_${contractId}.pdf`;
+        link.click();
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch {
+      pdfTab?.close();
+      showAlert("Contract unavailable", "Could not open the signed contract. Try again.");
+    } finally {
+      setOpeningContract(false);
+    }
+  };
 
-                setApplications(
-                  applications.map((app) =>
-                    app.id === applicationId ? { ...app, status: "CANCELLED" } : app
-                  )
-                );
-
-                Alert.alert("Success", "Application cancelled successfully. You can reapply anytime.");
-                resolve();
-              } catch (e) {
-                console.error("Failed to cancel application:", e);
-                Alert.alert("Error", "Failed to cancel application. Please try again.");
-                resolve();
-              }
-            },
-            style: "destructive",
-          },
-        ]
-      );
-    });
+  const cancelApplication = (applicationId) => {
+    showConfirm(
+      "Cancel Application",
+      "Are you sure you want to cancel this application? You can reapply later.",
+      async () => {
+        try {
+          await cancelApplicationRequest(applicationId);
+          setApplications((prev) =>
+            prev.map((app) =>
+              app.id === applicationId ? { ...app, status: "CANCELLED" } : app
+            )
+          );
+          showAlert("Success", "Application cancelled successfully. You can reapply anytime.");
+        } catch (e) {
+          console.error("Failed to cancel application:", e);
+          showAlert("Error", "Failed to cancel application. Please try again.");
+        }
+      },
+      { confirmText: "Yes, Cancel", cancelText: "No", destructive: true }
+    );
   };
 
   const acceptOffer = async (applicationId) => {
     setProcessingId(applicationId);
     try {
-      const baseUrl = API_BASE || "http://localhost:8000";
-      const token = await getAuthToken();
-      
-      const response = await fetch(
-        `${baseUrl}/apply/application/${applicationId}/accept/`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
-
-      // Check content type before parsing
-      const contentType = response.headers.get("content-type");
-      
-      if (!response.ok) {
-        let errorMessage = "Failed to accept offer";
-        
-        if (contentType && contentType.includes("application/json")) {
-          try {
-            const errorData = await response.json();
-            errorMessage = errorData.detail || errorMessage;
-          } catch (e) {
-            console.error("Failed to parse error response:", e);
-          }
-        } else {
-          const text = await response.text();
-          console.error("Server error response:", text.substring(0, 200));
-          errorMessage = `Server error (${response.status}). Please try again.`;
-        }
-        
-        Alert.alert("Error", errorMessage);
-        setProcessingId(null);
+      const { data } = await acceptApplication(applicationId);
+      if (!data.contract_id) {
+        showAlert("Error", "The contract is unavailable. Please try again.");
         return;
       }
-
-      const data = await response.json();
-      
-      // Update local state
-      setApplications(
-        applications.map((app) =>
-          app.id === applicationId ? { ...app, status: "ACCEPTED" } : app
-        )
-      );
-
-      Alert.alert("Success", "Offer accepted! You'll now need to sign a contract.");
-      
-      // Navigate to contract signing flow with contract ID
-      if (data.contract_id) {
-        router.push({
-          pathname: "/(tenant)/ContractSign",
-          params: { 
-            applicationId: applicationId.toString(),
-            contractId: data.contract_id.toString()
-          }
-        });
-      } else {
-        Alert.alert("Error", "Contract was not created. Please try again or contact support.");
-      }
-      
-    } catch (e) {
-      console.error("Failed to accept offer:", e);
-      Alert.alert("Error", "Failed to accept offer. Please try again.");
+      router.push({ pathname: "/(tenant)/ContractSign", params: { contractId: data.contract_id } });
+    } catch (failure) {
+      showAlert("Error", getApiError(failure, "Failed to accept the offer."));
     } finally {
       setProcessingId(null);
     }
   };
 
   const rejectOffer = async () => {
-    const appId = rejectModal.appId;
-    setRejectModal({ visible: false, appId: null, reason: "" });
+    const { appId, reason } = rejectModal;
     setProcessingId(appId);
-    
     try {
-      const baseUrl = API_BASE || "http://localhost:8000";
-      const token = await getAuthToken();
-      
-      const response = await fetch(
-        `${baseUrl}/apply/application/${appId}/`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ status: "REJECTED" }),
-        }
-      );
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        Alert.alert("Error", errorData.detail || "Failed to reject offer");
-        setProcessingId(null);
-        return;
-      }
-
-      // Update local state
-      setApplications(
-        applications.map((app) =>
-          app.id === appId ? { ...app, status: "REJECTED" } : app
-        )
-      );
-
-      Alert.alert("Success", "Offer rejected. You can apply to other hostels.");
-      
-    } catch (e) {
-      console.error("Failed to reject offer:", e);
-      Alert.alert("Error", "Failed to reject offer. Please try again.");
+      const { data } = await declineApplication(appId, reason.trim());
+      setApplications((current) => current.map((app) => app.id === appId ? data : app));
+      setRejectModal({ visible: false, appId: null, reason: "" });
+      showAlert("Offer declined", "The landlord has been notified.");
+    } catch (failure) {
+      showAlert("Error", getApiError(failure, "Failed to decline the offer."));
     } finally {
       setProcessingId(null);
     }
   };
 
-  const checkOfferExpired = (deadline) => {
-    if (!deadline) return false;
-    return new Date() > new Date(deadline);
-  };
+  const checkOfferExpired = (deadline) => deadline && new Date() > new Date(deadline + "T23:59:59");
 
   const formatDateTime = (dateString) => {
     if (!dateString) return "Unknown";
@@ -303,6 +219,7 @@ export default function Applications() {
     const isOffered = item.status?.toLowerCase() === "offered";
     const offerExpired = isOffered && checkOfferExpired(item.accept_deadline);
     const isProcessing = processingId === item.id;
+    const canViewPayment = item.contract_id && ["ACCEPTED", "PAID"].includes(item.status);
 
     return (
       <View
@@ -343,11 +260,14 @@ export default function Applications() {
             <View style={[styles.infoBox, { backgroundColor: offerExpired ? "#ef444410" : "#3b82f610", borderColor: offerExpired ? "#ef444440" : "#3b82f640" }]}>
               <Ionicons name={offerExpired ? "alert-circle-outline" : "alarm-outline"} size={16} color={offerExpired ? "#ef4444" : "#3b82f6"} />
               <Text style={[styles.infoText, { color: offerExpired ? "#ef4444" : "#3b82f6" }]}>
-                {offerExpired ? "Offer expired!" : `Accept by: ${new Date(item.accept_deadline).toLocaleDateString()}`}
+                {offerExpired ? "Offer expired!" : `Accept by: ${new Date(item.accept_deadline + "T00:00:00").toLocaleDateString()}`}
               </Text>
             </View>
           )}
 
+          {item.status === "PAID" && item.assigned_room && item.assigned_bed && (
+            <Text style={{ color: colors.textDark }}>Room {item.assigned_room} / Bed {item.assigned_bed}</Text>
+          )}
           {item.status?.toLowerCase() === "accepted" && item.has_contract && (
             <View style={[styles.infoBox, { backgroundColor: "#10b98110", borderColor: "#10b98140" }]}>
               <Ionicons name="document-text-outline" size={16} color="#10b981" />
@@ -371,7 +291,21 @@ export default function Applications() {
             </View>
           )}
 
+          {item.group_id && (
+            <Text style={[styles.detailText, { color: colors.textMuted }]}>Group application</Text>
+          )}
           <View style={styles.cardFooter}>
+            {Platform.OS === "web" && item.has_signed_contract && (
+              <TouchableOpacity
+                accessibilityRole="button"
+                style={[styles.viewButton, { backgroundColor: colors.primary }]}
+                onPress={() => openSignedContract(item.contract_id)}
+                disabled={openingContract}
+              >
+                <Ionicons name="document-text-outline" size={16} color="#fff" />
+                <Text style={styles.viewButtonText}>View signed PDF</Text>
+              </TouchableOpacity>
+            )}
             {!isCancelled ? (
               <>
                 {isOffered && !offerExpired ? (
@@ -400,7 +334,7 @@ export default function Applications() {
                       ) : (
                         <>
                           <Ionicons name="close-circle-outline" size={16} color="#ef4444" />
-                          <Text style={styles.rejectButtonText}>Reject</Text>
+                          <Text style={styles.rejectButtonText}>Decline</Text>
                         </>
                       )}
                     </TouchableOpacity>
@@ -418,6 +352,14 @@ export default function Applications() {
                       <Text style={styles.viewButtonText}>View Hostel</Text>
                       <Ionicons name="arrow-forward" size={14} color="#fff" />
                     </TouchableOpacity>
+                    {canViewPayment && (
+                      <TouchableOpacity
+                        style={[styles.viewButton, { backgroundColor: colors.primary }]}
+                        onPress={() => router.push({ pathname: "/(tenant)/Payment", params: { contractId: item.contract_id } })}
+                      >
+                        <Text style={styles.viewButtonText}>{item.status === "PAID" ? "View payment" : "Pay"}</Text>
+                      </TouchableOpacity>
+                    )}
                     {canCancel && (
                       <TouchableOpacity
                         style={[styles.cancelButton, { borderColor: colors.border }]}
@@ -445,12 +387,17 @@ export default function Applications() {
             )}
           </View>
         </TouchableOpacity>
+          {item.renewals?.map((record) => (
+            <TenantRenewal key={record.id} record={record} contractId={item.contract_id}
+              active={item.status === "PAID"} reload={onRefresh} />
+          ))}
       </View>
     );
   };
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top, backgroundColor: colors.background }]}>
+    <ResponsiveShell userType="tenant">
+      <View style={[styles.container, { paddingTop: insets.top, backgroundColor: colors.background }]}>
       <View style={styles.header}>
         <View>
           <Text style={[styles.title, { color: colors.textDark }]}>My Applications</Text>
@@ -458,6 +405,12 @@ export default function Applications() {
             {filteredApplications.length} {filteredApplications.length === 1 ? "application" : "applications"}
           </Text>
         </View>
+        <TouchableOpacity
+          style={[styles.viewButton, { backgroundColor: colors.primary }]}
+          onPress={() => router.push("/(tenant)/Groupsearch")}
+        >
+          <Text style={styles.viewButtonText}>Group applications</Text>
+        </TouchableOpacity>
       </View>
 
       <ScrollView 
@@ -540,9 +493,9 @@ export default function Applications() {
       >
         <View style={[styles.modalOverlay, { backgroundColor: "rgba(0,0,0,0.5)" }]}>
           <View style={[styles.modalContent, { backgroundColor: colors.card }]}>
-            <Text style={[styles.modalTitle, { color: colors.textDark }]}>Reject Offer</Text>
+            <Text style={[styles.modalTitle, { color: colors.textDark }]}>Decline offer</Text>
             <Text style={[styles.modalSubtitle, { color: colors.textMuted }]}>
-              Tell the landlord why you're rejecting this offer (optional)
+              Tell the landlord why you’re declining this offer (optional)
             </Text>
             
             <TextInput
@@ -555,6 +508,7 @@ export default function Applications() {
               placeholderTextColor={colors.textMuted}
               multiline
               numberOfLines={4}
+              maxLength={1000}
               value={rejectModal.reason}
               onChangeText={(text) =>
                 setRejectModal({ ...rejectModal, reason: text })
@@ -579,7 +533,7 @@ export default function Applications() {
                   <ActivityIndicator color="#fff" size="small" />
                 ) : (
                   <Text style={[styles.modalButtonText, { color: "#fff" }]}>
-                    Reject
+                    Decline
                   </Text>
                 )}
               </TouchableOpacity>
@@ -587,9 +541,8 @@ export default function Applications() {
           </View>
         </View>
       </Modal>
-
-      <BottomNav />
-    </View>
+      </View>
+    </ResponsiveShell>
   );
 }
 
@@ -716,6 +669,7 @@ const styles = StyleSheet.create({
   },
   cardFooter: {
     flexDirection: "row",
+    flexWrap: "wrap",
     justifyContent: "flex-end",
     gap: 8,
   },

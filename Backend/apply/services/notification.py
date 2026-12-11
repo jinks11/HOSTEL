@@ -29,19 +29,21 @@ def send_notification(
     """
     from apply.models import Notification
 
-    notification = Notification.objects.create(
-        recipient=recipient,
-        notification_type=notification_type,
-        title=title,
-        message=message,
-        related_application=related_application,
-        related_hostel=related_hostel,
-    )
+    notification = None
+    if recipient.in_app_notifications:
+        notification = Notification.objects.create(
+            recipient=recipient,
+            notification_type=notification_type,
+            title=title,
+            message=message,
+            related_application=related_application,
+            related_hostel=related_hostel,
+        )
 
-    logger.info(f"Notification created: {notification_type} for user {recipient.email}")
+        logger.info(f"Notification created: {notification_type} for user {recipient.email}")
 
     # Optionally send email notification
-    if send_email and recipient.email:
+    if send_email and recipient.email_notifications and recipient.email:
         try:
             send_mail(
                 subject=title,

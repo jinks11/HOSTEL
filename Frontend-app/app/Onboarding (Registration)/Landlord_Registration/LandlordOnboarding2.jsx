@@ -17,7 +17,8 @@ import {
   Platform,
   TextInput,
 } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { useRouter } from "expo-router";
+import { useRegistrationDraft } from "../../../contexts/RegistrationDraftContext";
 import HeaderBack from "../../../components/HeaderBack";
 import ProgressBar from "../../../components/ProgressBar";
 import { MaterialIcons } from "@expo/vector-icons";
@@ -25,7 +26,7 @@ import { useTheme } from "../../../contexts/ThemeContext";
 
 export default function LandlordOnboarding2() {
   const router = useRouter();
-  const params = useLocalSearchParams();
+  const { params, updateDraft } = useRegistrationDraft();
   const { colors } = useTheme();
 
   // State for payment type (bank or mobile-money)
@@ -338,8 +339,7 @@ export default function LandlordOnboarding2() {
               // Convert display name to backend value for mobile network
               const backendMobileNetwork = mobileNetwork ? mobileNetworkOptions[mobileNetwork] : "";
               
-              const nextParams = {
-                ...params,
+              updateDraft({
                 paymentType,
                 bankName,
                 accountHolderName,
@@ -347,13 +347,13 @@ export default function LandlordOnboarding2() {
                 mobileNetwork: backendMobileNetwork,
                 mobileMoneyNumber,
                 mobileAccountName,
-              };
+              });
               
               // If coming from review, go back to review; otherwise continue to next step
               if (params.fromReview === "true") {
-                router.replace({ pathname: "/Onboarding (Registration)/Landlord_Registration/LandlordOnboarding4", params: nextParams });
+                router.replace({ pathname: "/Onboarding (Registration)/Landlord_Registration/LandlordOnboarding4" });
               } else {
-                router.push({ pathname: "/Onboarding (Registration)/Landlord_Registration/LandlordOnboarding3", params: nextParams });
+                router.push({ pathname: "/Onboarding (Registration)/Landlord_Registration/LandlordOnboarding3" });
               }
             }}
             disabled={!isFormValid()}

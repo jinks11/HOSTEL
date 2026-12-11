@@ -1,3 +1,7 @@
+"""
+API views for tenant damage report submission and landlord maintenance triage.
+"""
+
 from django.shortcuts import get_object_or_404
 from rest_framework import generics, status
 from rest_framework.permissions import IsAuthenticated
@@ -15,10 +19,12 @@ from apply.services.notification import send_notification
 
 
 class TenantDamageReportCreationView(generics.CreateAPIView):
+    """Allow an authenticated student tenant to submit a new damage report and notify the landlord."""
     permission_classes = [IsAuthenticated, IsStudentUser]
     serializer_class = DamageReportCreateSerializer
 
     def perform_create(self, serializer):
+        """Persist the damage report and create an in-app notification for the target landlord."""
         report = serializer.save()
 
         # Reused existing notification infrastructure
@@ -31,6 +37,7 @@ class TenantDamageReportCreationView(generics.CreateAPIView):
         )
 
 class TenantDamageReportListView(generics.ListAPIView):
+    """List non-deleted damage reports submitted by the authenticated tenant, optionally filtered by status."""
     permission_classes = [IsAuthenticated, IsStudentUser]
     serializer_class = DamageReportListSerializer
 
@@ -42,6 +49,7 @@ class TenantDamageReportListView(generics.ListAPIView):
         return qs
     
 class LandlordDamageReportListView(generics.ListAPIView):
+    """List non-deleted damage reports assigned to the authenticated landlord, optionally filtered by status."""
     permission_classes = [IsAuthenticated, IsLandlordUser]
     serializer_class = DamageReportListSerializer
 
@@ -55,6 +63,7 @@ class LandlordDamageReportListView(generics.ListAPIView):
         return qs
     
 class LandlordAddNoteView(APIView):
+    """Allow the owning landlord to attach a note to a damage report and notify the tenant."""
     permission_classes = [IsAuthenticated, IsLandlordUser]
     serializer_class = LandlordNoteSerializer
 
@@ -76,6 +85,7 @@ class LandlordAddNoteView(APIView):
         return Response(DamageReportListSerializer(report).data, status=status.HTTP_200_OK)
     
 class LandlordStartFixView(APIView):
+    """Transition a pending damage report to 'in_progress'."""
     permission_classes = [IsAuthenticated, IsLandlordUser]
 
     def patch(self, request, pk):
@@ -88,6 +98,7 @@ class LandlordStartFixView(APIView):
         return Response(DamageReportListSerializer(report).data, status=status.HTTP_200_OK)
 
 class LandlordResolveView(APIView):
+    """Transition an 'in_progress' damage report to 'resolved'."""
     permission_classes = [IsAuthenticated, IsLandlordUser]
 
     def patch(self, request, pk):
@@ -103,6 +114,7 @@ class LandlordResolveView(APIView):
         return Response(DamageReportListSerializer(report).data, status=status.HTTP_200_OK)
     
 class LandlordDeleteResolvedReportView(APIView):
+    """Soft-delete a resolved damage report owned by the authenticated landlord."""
     permission_classes = [IsAuthenticated, IsLandlordUser]
 
     def delete(self, request, pk):

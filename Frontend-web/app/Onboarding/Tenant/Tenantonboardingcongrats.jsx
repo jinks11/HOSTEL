@@ -1,12 +1,13 @@
 // app/Congratulations.jsx
 import React, { useMemo, useEffect, useRef } from "react";
 import { View, Text, TouchableOpacity, StyleSheet, Animated, Image } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { useRouter } from "expo-router";
+import { useRegistrationDraft } from "../../../contexts/RegistrationDraftContext";
 import { useTheme } from "../../../contexts/ThemeContext";
 
 export default function Congratulations() {
   const router = useRouter();
-  const params = useLocalSearchParams();
+  const { params } = useRegistrationDraft();
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
 

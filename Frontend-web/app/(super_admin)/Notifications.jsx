@@ -15,8 +15,8 @@ import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../contexts/ThemeContext";
-import LandlordBottomNav from "../../components/LandlordBottomNav";
-import { getNotifications, markNotificationsRead } from "../lib/api";
+import ResponsiveShell from "../../components/ResponsiveShell";
+import { getNotifications, markNotificationsRead } from "../../lib/api";
 
 const FILTER_OPTIONS = [
   { label: "All", value: "all" },
@@ -280,7 +280,8 @@ export default function LandlordNotifications() {
   );
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
+    <ResponsiveShell userType="super_admin">
+      <View style={[styles.container, { backgroundColor: colors.background }]}>
       {/* Header */}
       <View style={[styles.header, { paddingTop: insets.top + 20, paddingBottom: 16 }]}>
         <TouchableOpacity onPress={() => router.back()}>
@@ -393,9 +394,8 @@ export default function LandlordNotifications() {
           }
         />
       )}
-
-      <LandlordBottomNav />
-    </View>
+      </View>
+    </ResponsiveShell>
   );
 }
 

@@ -10,11 +10,12 @@ import {
   ScrollView,
 } from "react-native";
 import { useRouter, useFocusEffect } from "expo-router";
+import { useForegroundRefresh } from "../../components/useForegroundRefresh";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../contexts/ThemeContext";
 import BottomNav from "../../components/BottomNav";
-import { getProfile, getNotifications, markNotificationsRead } from "../lib/api";
+import { getProfile, getNotifications, markNotificationsRead } from "../../lib/api";
 
 const FILTER_OPTIONS = [
   { label: "All", value: "all" },
@@ -112,9 +113,11 @@ export default function Notifications() {
     return actionMap[type] || null;
   };
 
-  const loadNotifications = async () => {
+  useForegroundRefresh(() => loadNotifications(true));
+
+  const loadNotifications = async (quiet = false) => {
     try {
-      setLoading(true);
+      if (!quiet) setLoading(true);
       setError("");
       const res = await getNotifications();
       const fetchedNotifications = res.data || [];
@@ -138,6 +141,7 @@ export default function Notifications() {
       setNotifications(mappedNotifications);
     } catch (err) {
       console.error("Failed to load notifications:", err);
+      if (quiet) return;
       setError("Failed to load notifications");
       setNotifications([]);
     } finally {
@@ -147,8 +151,7 @@ export default function Notifications() {
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
-    loadNotifications();
-    setTimeout(() => setRefreshing(false), 1000);
+    loadNotifications(true).finally(() => setRefreshing(false));
   }, []);
 
   const filteredNotifications =

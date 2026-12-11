@@ -1,16 +1,20 @@
 // app/Onboarding/Landlord/LandlordOnboarding4.jsx
 import React, { useMemo, useState } from "react";
-import { ScrollView, View, Text, TouchableOpacity, StyleSheet, Image, ActivityIndicator, Alert } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { ScrollView, View, Text, TouchableOpacity, StyleSheet, Image, ActivityIndicator } from "react-native";
+import { Redirect, useRouter } from "expo-router";
 import HeaderBack from "../../../components/HeaderBack";
 import ProgressBar from "../../../components/ProgressBar";
 import { useTheme } from "../../../contexts/ThemeContext";
+import { useAuth } from "../../../contexts/AuthContext";
+import { useLandlordDraft } from "../../../contexts/LandlordDraftContext";
+import { showAlert } from "../../../lib/dialogs";
 import { MaterialIcons } from "@expo/vector-icons";
-import { registerLandlord, setAuthTokens, loginRequest } from "../../lib/api";
+import { getApiError, registerLandlord, setAuthTokens, loginRequest } from "../../../lib/api";
 
 export default function LandlordOnboarding4() {
   const router = useRouter();
-  const params = useLocalSearchParams();
+  const { params, resetDraft } = useLandlordDraft();
+  const { refreshProfile } = useAuth();
   const { colors } = useTheme();
   const [submitting, setSubmitting] = useState(false);
 
@@ -63,60 +67,35 @@ export default function LandlordOnboarding4() {
         accepted_terms: params.acceptedTerms === "true",
       };
 
-      console.log("=== LANDLORD REGISTRATION PAYLOAD ===");
-      console.log("Payload:", JSON.stringify(payload, null, 2));
-      console.log("Profile image exists:", !!params.profile_picture);
-      console.log("Signature exists:", !!params.signature);
-
-      // Call registerLandlord with profile picture and signature
-      const resp = await registerLandlord(
-        payload,
-        params.profile_picture || null,
-        params.signature || null
-      );
-
-      console.log("Registration response:", resp.data);
-
-      // If backend returns tokens, store them
-      if (resp?.data?.access && resp?.data?.refresh) {
-        await setAuthTokens({ access: resp.data.access, refresh: resp.data.refresh });
-      } else if (params.email && params.password) {
-        // Use email for login instead of username
-        await loginRequest(params.email, params.password);
-      }
-
-      // Navigate to congratulations screen
-      router.replace({
-        pathname: "/Onboarding/Landlord/LandlordOnboardingCongrats",
-        params: {
-          name: params.name,
-          email: params.email,
-        }
-      });
-    } catch (err) {
-      console.error("=== REGISTRATION ERROR ===");
-      console.error("Full error:", err);
-      console.error("Response data:", err.response?.data);
-      console.error("Response status:", err.response?.status);
-      
-      let errorMessage = "Registration failed. Please check your information.";
-      if (err.response?.data) {
-        if (typeof err.response.data === 'object') {
-          errorMessage = Object.entries(err.response.data)
-            .map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(', ') : value}`)
-            .join('\n');
+      const { data } = await registerLandlord(payload, params.profile_picture || null, params.signature);
+      try {
+        if (data?.access && data?.refresh) {
+          await setAuthTokens({ access: data.access, refresh: data.refresh });
         } else {
-          errorMessage = err.response.data;
+          await loginRequest(params.email, params.password);
         }
-      } else if (err.message) {
-        errorMessage = err.message;
+        await refreshProfile();
+        router.replace("/Onboarding/Landlord/LandlordOnboardingCongrats");
+        resetDraft({ name: params.name });
+      } catch {
+        showAlert("Account created", "Log in with the email and password you just registered.", () => {
+          router.replace("/Login");
+          resetDraft();
+        });
       }
-      
-      Alert.alert("Registration Failed", errorMessage);
+    } catch (failure) {
+      const backend = failure.response?.data;
+      const message = backend && typeof backend === "object"
+        ? Object.entries(backend).map(([key, value]) => `${key}: ${[].concat(value).join(", ")}`).join("\n")
+        : getApiError(failure, "Could not register. Make sure the local Django API is running and try again.");
+      showAlert("Registration failed", message);
     } finally {
       setSubmitting(false);
     }
   };
+
+  if (!submitting && !params.email) return <Redirect href="/Onboarding/Landlord/LandlordOnboarding1" />;
+  if (!submitting && (!params.password || !params.signature)) return <Redirect href="/Onboarding/Landlord/LandlordOnboarding3" />;
 
   return (
     <ScrollView style={styles.page}>
@@ -140,7 +119,7 @@ export default function LandlordOnboarding4() {
         <View style={[styles.infoSection, { backgroundColor: colors.card }]}>
           <View style={styles.infoHeader}>
             <Text style={[styles.infoTitle, { color: colors.textDark }]}>Personal Information</Text>
-            <TouchableOpacity onPress={() => router.push({ pathname: "/Onboarding/Landlord/LandlordOnboarding1", params: { ...params, fromReview: "true" } })}>
+            <TouchableOpacity onPress={() => router.push({ pathname: "/Onboarding/Landlord/LandlordOnboarding1", params: { fromReview: "true" } })}>
               <Text style={[styles.editText, { color: colors.primary }]}>Edit</Text>
             </TouchableOpacity>
           </View>
@@ -153,7 +132,7 @@ export default function LandlordOnboarding4() {
             <Text style={[styles.infoLine, { color: colors.textMuted }]}>Passport Number: <Text style={{ color: colors.textDark }}>{params.passport || ""}</Text></Text>
           )}
           
-          {params.gender && (
+          {!!params.gender && (
             <Text style={[styles.infoLine, { color: colors.textMuted }]}>
               Gender: <Text style={{ color: colors.textDark }}>{params.gender.charAt(0).toUpperCase() + params.gender.slice(1)}</Text>
             </Text>
@@ -167,7 +146,7 @@ export default function LandlordOnboarding4() {
         <View style={[styles.infoSection, { backgroundColor: colors.card }]}>
           <View style={styles.infoHeader}>
             <Text style={[styles.infoTitle, { color: colors.textDark }]}>Payment Information</Text>
-            <TouchableOpacity onPress={() => router.push({ pathname: "/Onboarding/Landlord/LandlordOnboarding2", params: { ...params, fromReview: "true" } })}>
+            <TouchableOpacity onPress={() => router.push({ pathname: "/Onboarding/Landlord/LandlordOnboarding2", params: { fromReview: "true" } })}>
               <Text style={[styles.editText, { color: colors.primary }]}>Edit</Text>
             </TouchableOpacity>
           </View>
@@ -192,7 +171,7 @@ export default function LandlordOnboarding4() {
               </Text>
               <Text style={[styles.infoLine, { color: colors.textMuted }]}>Mobile Network: <Text style={{ color: colors.textDark }}>{params.mobileNetwork}</Text></Text>
               <Text style={[styles.infoLine, { color: colors.textMuted }]}>Mobile Money Number: <Text style={{ color: colors.textDark }}>{maskPhoneNumber(params.mobileMoneyNumber)}</Text></Text>
-              {params.mobileAccountName && (
+              {!!params.mobileAccountName && (
                 <Text style={[styles.infoLine, { color: colors.textMuted }]}>Account Name: <Text style={{ color: colors.textDark }}>{params.mobileAccountName}</Text></Text>
               )}
             </>
@@ -210,13 +189,13 @@ export default function LandlordOnboarding4() {
         <View style={[styles.infoSection, { backgroundColor: colors.card }]}>
           <View style={styles.infoHeader}>
             <Text style={[styles.infoTitle, { color: colors.textDark }]}>Account Security</Text>
-            <TouchableOpacity onPress={() => router.push({ pathname: "/Onboarding/Landlord/LandlordOnboarding3", params: { ...params, fromReview: "true" } })}>
+            <TouchableOpacity onPress={() => router.push({ pathname: "/Onboarding/Landlord/LandlordOnboarding3", params: { fromReview: "true" } })}>
               <Text style={[styles.editText, { color: colors.primary }]}>Edit</Text>
             </TouchableOpacity>
           </View>
           
           {/* Digital Signature */}
-          {params.signature && (
+          {!!params.signature && (
             <View style={styles.signatureSection}>
               <Text style={[styles.infoLine, { color: colors.textMuted, marginBottom: 4 }]}>Digital Signature:</Text>
               <Image source={{ uri: params.signature }} style={[styles.signaturePreview, { borderColor: colors.border }]} />

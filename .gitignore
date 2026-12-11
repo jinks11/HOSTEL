@@ -1,3 +1,15 @@
 node_modules
 .venv/
 venv/
+
+# Local database exports and uploaded personal documents.
+/backup_all.json
+/Backend/backup_all_fixed.json
+/Backend/media/
+/Backend/media.backup/
+/Backend/id_pics/
+/Backend/profile_pics/
+/Backend/student_IDs/
+/Backend/Signature.png
+/Backend/test_signature.png
+pip_install.log

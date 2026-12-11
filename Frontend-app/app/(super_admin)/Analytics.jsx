@@ -60,7 +60,7 @@ export default function Analytics() {
   // Compute occupancy data from hostels
   const occupancyData = useMemo(() => {
     const totalBedspaces = hostels.reduce((sum, h) => sum + (h.total_bedspaces || 0), 0);
-    const occupiedBedspaces = hostels.reduce((sum, h) => sum + (h.available_bedspaces ? (h.total_bedspaces || 0) - (h.available_bedspaces || 0) : 0), 0);
+    const occupiedBedspaces = hostels.reduce((sum, h) => sum + ((h.total_bedspaces || 0) - (h.available_bedspaces || 0)), 0);
     const percentage = totalBedspaces > 0 ? Math.round((occupiedBedspaces / totalBedspaces) * 100) : 0;
     
     return {
@@ -190,19 +190,28 @@ export default function Analytics() {
     };
   }, [payments]);
 
-  // Compute occupancy trend (last 6 months)
+  // Compute occupancy trend (last 6 months) from real application data
   const occupancyTrend = useMemo(() => {
+    const totalBedspaces = hostels.reduce((sum, h) => sum + (h.total_bedspaces || 0), 0);
     const months = [];
     const now = new Date();
     for (let i = 5; i >= 0; i -= 1) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const monthStart = new Date(d.getFullYear(), d.getMonth(), 1);
+      const monthEnd = new Date(d.getFullYear(), d.getMonth() + 1, 0);
+      const paidInMonth = applications.filter((a) => {
+        if (a.status !== "PAID") return false;
+        const created = new Date(a.created_at || "");
+        return created >= monthStart && created <= monthEnd;
+      }).length;
+      const percentage = totalBedspaces > 0 ? Math.round((paidInMonth / totalBedspaces) * 100) : 0;
       months.push({
         month: d.toLocaleString("default", { month: "short" }),
-        percentage: Math.random() * 40 + 40, // Placeholder trend data
+        percentage,
       });
     }
     return months;
-  }, []);
+  }, [hostels, applications]);
 
   // Compute totals and potential revenue
   const businessMetrics = useMemo(() => {

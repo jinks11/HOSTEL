@@ -29,7 +29,6 @@ export default function Payment() {
   const [processingPayment, setProcessingPayment] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState("bank_transfer");
   const [phoneNumber, setPhoneNumber] = useState("");
-  const [paymentPlan, setPaymentPlan] = useState("full"); // "monthly" or "full"
   const [pendingReference, setPendingReference] = useState(null);
 
   useEffect(() => {
@@ -87,7 +86,7 @@ export default function Payment() {
                     
                     // Find payment for this contract
                     const contractPayment = Array.isArray(paymentsData)
-                      ? paymentsData.find(p => p.contract === parseInt(activeContractId))
+                      ? paymentsData.find(p => !p.renewal && p.status === "success" && p.contract === parseInt(activeContractId))
                       : null;
                     
                     if (contractPayment) {
@@ -169,14 +168,14 @@ export default function Payment() {
     }
 
     console.log("Processing payment for contract:", activeContractId);
-    console.log("Payment details:", { method: paymentMethod, phone: phoneNumber || "N/A", plan: paymentPlan });
+    console.log("Payment details:", { method: paymentMethod, phone: phoneNumber || "N/A" });
 
     setProcessingPayment(true);
     try {
       // Call the new payment initiation endpoint
       const response = await initiatePayment(activeContractId, {
         payment_method: paymentMethod,
-        phone_number: phoneNumber || null,
+        ...(isMobileMoneyMethod ? { phone_number: phoneNumber.trim() } : {}),
       });
 
       console.log("Payment initiation response:", response.data);
@@ -356,7 +355,6 @@ export default function Payment() {
 
   // Extract data with correct field paths from backend serializer
   const monthlyRent = Number(
-    payment?.amount ??                                // Payment record has the actual paid amount
     contract?.application?.block?.bedspace_price ??   // ContractSerializer -> ApplicationNestedSerializer -> HostelBlockNestedSerializer
     application?.bedspace_price ??                    // ApplicationDetailSerializer
     0
@@ -385,8 +383,7 @@ export default function Payment() {
   }
     
   const months = Number(contract?.stay_duration_months ?? 1);
-  const totalAmount = payment?.amount ?? (monthlyRent * months);
-  const amountToPay = paymentPlan === "monthly" ? monthlyRent : totalAmount;
+  const totalAmount = Number(contract?.checkout_amount ?? payment?.amount ?? monthlyRent * months).toFixed(2);
   const paymentDeadline = contract?.payment_deadline ? new Date(contract.payment_deadline) : null;
   const isDeadlinePassed = paymentDeadline ? new Date() > paymentDeadline : false;
   const alreadyPaid = !!contract?.payment_made;
@@ -561,57 +558,10 @@ export default function Payment() {
               {alreadyPaid ? "Total Amount Paid" : "Total Amount Due"}
             </Text>
             <Text style={[styles.totalAmount, { color: colors.primary }]}>
-              K {payment ? Number(payment.amount).toFixed(2) : totalAmount}
+              K {alreadyPaid && payment ? Number(payment.amount).toFixed(2) : totalAmount}
             </Text>
           </View>
         </View>
-
-        {/* Payment Plan */}
-        {!alreadyPaid && (
-          <View style={[styles.methodsCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <Text style={[styles.sectionTitle, { color: colors.textDark }]}>Choose Payment Plan</Text>
-
-            <TouchableOpacity
-              style={[
-                styles.methodButton,
-                { borderColor: paymentPlan === "monthly" ? colors.primary : colors.border },
-                paymentPlan === "monthly" && { backgroundColor: colors.primary + "10" },
-              ]}
-              onPress={() => setPaymentPlan("monthly")}
-            >
-              <View style={[styles.methodIcon, { backgroundColor: colors.inputBackground }]}>
-                <Ionicons name="calendar-outline" size={24} color={colors.primary} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.methodName, { color: colors.textDark }]}>Pay Monthly</Text>
-                <Text style={[styles.methodDesc, { color: colors.textMuted }]}>Pay K {monthlyRent} each month</Text>
-              </View>
-              {paymentPlan === "monthly" && (
-                <Ionicons name="checkmark-circle" size={24} color={colors.primary} />
-              )}
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.methodButton,
-                { borderColor: paymentPlan === "full" ? colors.primary : colors.border },
-                paymentPlan === "full" && { backgroundColor: colors.primary + "10" },
-              ]}
-              onPress={() => setPaymentPlan("full")}
-            >
-              <View style={[styles.methodIcon, { backgroundColor: colors.inputBackground }]}>
-                <Ionicons name="cash-outline" size={24} color={colors.primary} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.methodName, { color: colors.textDark }]}>Pay Full Stay</Text>
-                <Text style={[styles.methodDesc, { color: colors.textMuted }]}>Pay K {totalAmount} for {months} month(s)</Text>
-              </View>
-              {paymentPlan === "full" && (
-                <Ionicons name="checkmark-circle" size={24} color={colors.primary} />
-              )}
-            </TouchableOpacity>
-          </View>
-        )}
 
         {/* Payment Methods */}
         {!alreadyPaid && !isDeadlinePassed && (
@@ -772,7 +722,7 @@ export default function Payment() {
                 <>
                   <Ionicons name="wallet-outline" size={18} color="#fff" />
                   <Text style={styles.payButtonText}>
-                    {alreadyPaid ? "Payment Recorded" : isDeadlinePassed ? "Deadline Passed" : `Pay K ${amountToPay}`}
+                    {alreadyPaid ? "Payment Recorded" : isDeadlinePassed ? "Deadline Passed" : `Pay K ${totalAmount}`}
                   </Text>
                 </>
               )}

@@ -1,601 +1,227 @@
-// app/Search.jsx
-import React, { useState, useMemo, useEffect } from "react";
-import { 
-  View, 
-  Text, 
-  StyleSheet, 
-  FlatList, 
-  TextInput, 
-  TouchableOpacity,
-  Modal, // Added for Filter Modal
-  TouchableWithoutFeedback, // Added for Modal
-  Keyboard, // Added for Modal
-  ScrollView, // Added for Modal
-  ActivityIndicator, // Added for loading state
-  Image, // Added for hostel images
-  RefreshControl, // Added for pull-to-refresh
-} from "react-native";
-import { useRouter } from "expo-router";
+import React, { memo, useCallback, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, FlatList, Image, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from "react-native";
+import { useFocusEffect, useRouter } from "expo-router";
+import { useAvailabilityRefresh } from "../../components/useForegroundRefresh";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { FormButton, FormField } from "../../components/FormControls";
+import ResponsiveShell from "../../components/ResponsiveShell";
+import { design } from "../../constants/Colors";
+import { useAuth } from "../../contexts/AuthContext";
 import { useTheme } from "../../contexts/ThemeContext";
-import BottomNav from "../../components/BottomNav";
-import { getHostelBlocks, getNotificationCount } from "../lib/api";
+import { getHostelBlocks, getNotificationCount } from "../../lib/api";
 
-// Options for the filter modal
-const filterStatusOptions = [
-  { label: "All", value: "all" },
-  { label: "Available", value: "available", color: "#10b981" },
-  { label: "Limited", value: "limited", color: "#f59e0b" },
-  { label: "Full", value: "full", color: "#ef4444" },
+const filters = [
+  ["available", "Available now"], ["all", "All hostels"], ["limited", "Limited"], ["full", "Full"],
 ];
 
-// Helper to calculate bedspace status and availability
-function calculateBedspaceStatus(hostel) {
-  const availableBeds = hostel.available_bedspaces || 0;
-  const hasVacancy = hostel.has_vacancy || availableBeds > 0;
-  
-  if (!hasVacancy || availableBeds === 0) {
-    return { bedspaceStatus: "full", availableBeds: 0 };
-  } else if (availableBeds < 5) {
-    return { bedspaceStatus: "limited", availableBeds: availableBeds };
-  } else {
-    return { bedspaceStatus: "available", availableBeds: availableBeds };
-  }
+function filterListings(listings, query, location, filter) {
+  const term = query.trim().toLowerCase();
+  const area = location.trim().toLowerCase();
+
+  return listings.filter((item) => {
+    const itemLocation = item.location.toLowerCase();
+    const matchesQuery = !term || item.name.toLowerCase().includes(term) || itemLocation.includes(term);
+    const matchesLocation = !area || itemLocation.includes(area);
+    const matchesAvailability = filter === "all" || (
+      filter === "available" ? item.available > 0 : item.status === filter
+    );
+    return matchesQuery && matchesLocation && matchesAvailability;
+  });
+}
+
+function toListing(block) {
+  const available = block.available_bedspaces ?? 0;
+  return {
+    id: block.id, name: block.name || "Unknown hostel", location: block.location || "",
+    price: block.min_price == null ? "Price unavailable" : `K ${block.min_price}`,
+    beds: block.total_bedspaces ?? 0, available,
+    status: available <= 0 ? "full" : available < 5 ? "limited" : "available",
+    rating: block.rating, reviews: block.review_count ?? 0,
+    image: Array.isArray(block.hostel_images) ? block.hostel_images[0] : null,
+  };
+}
+
+const PropertyCard = memo(function PropertyCard({ item, width, onOpen }) {
+  const { colors } = useTheme();
+  const [focused, setFocused] = useState(false);
+  const tone = { full: "error", limited: "warning", available: "success" }[item.status];
+  const availability = item.status === "full" ? "Full" : item.available + (item.status === "limited" ? " left" : " available");
+  return (
+    <Pressable accessibilityRole="button"
+      accessibilityLabel={["View " + item.name, item.location, item.price, availability].filter(Boolean).join(", ")}
+      onPress={() => onOpen(item.id)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+      style={({ pressed }) => [styles.card, { width, backgroundColor: pressed ? colors.inputBackground : colors.card,
+        borderColor: focused ? colors.focus : colors.border }]}
+    >
+      <View style={[styles.photo, { backgroundColor: colors.inputBackground }]}>
+        {item.image ? <Image source={{ uri: item.image }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+          : <Ionicons name="images-outline" size={26} color={colors.textMuted} />}
+      </View>
+      <View style={styles.cardBody}>
+        <View style={styles.priceRow}>
+          <Text style={[styles.price, { color: colors.textDark }]}>{item.price}</Text>
+          <Text style={[styles.badge, { color: colors[tone], backgroundColor: colors[tone + "Surface"] }]}>{availability}</Text>
+        </View>
+        <Text numberOfLines={2} style={[styles.propertyName, { color: colors.textDark }]}>{item.name}</Text>
+        {!!item.location && <Text numberOfLines={2} style={{ color: colors.textMuted }}>{item.location}</Text>}
+        <Text style={{ color: colors.textMuted }}>{item.beds} total bedspaces</Text>
+        <View style={styles.priceRow}>
+          <Text style={{ color: colors.textMuted }}>{item.reviews ? `★ ${Number(item.rating).toFixed(1)} (${item.reviews})` : "No reviews yet"}</Text>
+          <Text style={[styles.link, { color: colors.activeNavText }]}>View hostel</Text>
+        </View>
+      </View>
+    </Pressable>
+  );
+});
+
+const keyForItem = (item) => String(item.id);
+const bell = (color) => <Ionicons name="notifications-outline" size={22} color={color} />;
+
+function Listings() {
+  const { colors } = useTheme();
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const [listings, setListings] = useState(null);
+  const [error, setError] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [unread, setUnread] = useState(0);
+  const [query, setQuery] = useState("");
+  const [location, setLocation] = useState("");
+  const [filter, setFilter] = useState("available");
+  const [focused, setFocused] = useState(false);
+  const [width, setWidth] = useState(0);
+  const pending = useRef(null);
+  const badgeRequest = useRef(null);
+
+  const load = useCallback((quiet = false) => {
+    if (pending.current) return pending.current;
+    if (!quiet) setRefreshing(true);
+    pending.current = getHostelBlocks()
+      .then(({ data }) => {
+        setListings(data.map(toListing));
+        setError(false);
+      })
+      .catch(() => setError(true))
+      .finally(() => { pending.current = null; setRefreshing(false); });
+    return pending.current;
+  }, []);
+
+  const refresh = useCallback(() => {
+    if (!badgeRequest.current) {
+      badgeRequest.current = getNotificationCount().then(({ data }) => setUnread(data.unread_count || 0))
+        .catch(() => {}).finally(() => { badgeRequest.current = null; });
+    }
+    return load();
+  }, [load]);
+  useFocusEffect(useCallback(() => { refresh(); }, [refresh]));
+  useAvailabilityRefresh(() => load(true), listings !== null);
+
+  const results = useMemo(
+    () => filterListings(listings ?? [], query, location, filter),
+    [listings, query, location, filter],
+  );
+
+  const columns = Math.min(3, Math.max(1, Math.floor((width + design.space.md) / (280 + design.space.md))));
+  const cardWidth = width > 0 ? Math.floor((width - (columns - 1) * design.space.md) / columns) : "100%";
+  const open = useCallback((id) => router.push({ pathname: "/(tenant)/Searchview", params: { id } }), [router]);
+  const renderItem = useCallback(({ item }) => <PropertyCard item={item} width={cardWidth} onOpen={open} />, [cardWidth, open]);
+  const reset = () => {
+    setQuery("");
+    setLocation("");
+    setFilter("available");
+  };
+  const filtered = Boolean(query.trim() || location.trim() || filter !== "available");
+
+  return (
+    <ResponsiveShell userType="tenant">
+      <View style={[styles.page, { paddingTop: insets.top + design.space.lg }]}>
+        <View style={styles.priceRow}>
+          <Text accessibilityRole="header" style={[styles.title, { color: colors.textDark }]}>Search</Text>
+          <View>
+            <FormButton variant="outline" iconOnly icon={bell}
+              label={unread ? `Notifications, ${unread} unread` : "Notifications"}
+              onPress={() => router.push("/(tenant)/Notifications")} />
+            {unread > 0 && <View pointerEvents="none" style={[styles.counter, { backgroundColor: colors.error }]}>
+              <Text style={{ color: colors.onError, fontSize: 11 }}>{unread > 9 ? "9+" : unread}</Text>
+            </View>}
+          </View>
+        </View>
+        <View style={styles.searchFields}>
+          <View style={styles.searchField}>
+            <Text style={[styles.fieldLabel, { color: colors.textDark }]}>Search</Text>
+            <View style={[styles.searchBox, { backgroundColor: colors.card, borderColor: focused ? colors.focus : colors.controlBorder }]}>
+              <Ionicons name="search-outline" size={20} color={colors.textMuted} />
+              <TextInput accessibilityLabel="Search by hostel name or location" placeholder="Search by name or location"
+                value={query} onChangeText={setQuery} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+                placeholderTextColor={colors.placeholder} style={[styles.input, { color: colors.textDark }]} />
+            </View>
+          </View>
+          <View style={styles.searchField}>
+            <FormField label="Location" placeholder="Town, area, or street"
+              value={location} onChangeText={setLocation} />
+          </View>
+        </View>
+        <View style={styles.filters} accessibilityLabel="Filter by availability">
+          {filters.map(([value, label]) => <FormButton key={value} label={label} selected={value === filter}
+            variant={value === filter ? "primary" : "outline"} onPress={() => setFilter(value)} />)}
+        </View>
+        {error && <View style={styles.message}>
+          <Text accessibilityRole="alert" style={{ color: colors.error }}>{listings ? "Could not refresh listings." : "Could not load hostels."}</Text>
+          <FormButton label="Retry" variant="outline" onPress={refresh} />
+        </View>}
+        {listings === null && !error && <View style={styles.message}>
+          <ActivityIndicator color={colors.activeNavText} accessibilityLabel="Loading hostels" />
+          <Text style={{ color: colors.textMuted }}>Loading hostels…</Text>
+        </View>}
+        <View style={styles.listArea} onLayout={(event) => setWidth(Math.floor(event.nativeEvent.layout.width))}>
+          {listings !== null && <FlatList key={columns} numColumns={columns} data={results} keyExtractor={keyForItem}
+            renderItem={renderItem} columnWrapperStyle={columns > 1 ? styles.columns : undefined}
+            keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 96 + insets.bottom }}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.activeNavText} />}
+            ListEmptyComponent={<View style={styles.message}>
+              <Text accessibilityLiveRegion="polite" style={{ color: colors.textDark }}>
+                {filtered ? "No hostels match these filters." : "No hostels have bookable bedspaces right now."}
+              </Text>
+              {filtered && <FormButton label="Clear search and filters" variant="outline" onPress={reset} />}
+              {!filtered && listings.length > 0 && (
+                <FormButton label="Browse all hostels" variant="outline" onPress={() => setFilter("all")} />
+              )}
+            </View>}
+          />}
+        </View>
+      </View>
+    </ResponsiveShell>
+  );
 }
 
 export default function Search() {
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
-  const { colors } = useTheme();
-
-  // State for data fetching
-  const [hostels, setHostels] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [notificationCount, setNotificationCount] = useState(0);
-
-  // State for search and filter logic
-  const [searchQuery, setSearchQuery] = useState("");
-  const [filterVisible, setFilterVisible] = useState(false);
-  const [availabilityFilter, setAvailabilityFilter] = useState("all");
-
-  // Fetch hostels from backend
-  useEffect(() => {
-    fetchHostels();
-    fetchNotificationCount();
-  }, []);
-
-  const fetchHostels = async () => {
-    try {
-      setLoading(true);
-      setError(null);
-      const response = await getHostelBlocks();
-      
-      // Map backend data to UI format
-      const mappedHostels = response.data.map((block) => {
-        const { bedspaceStatus, availableBeds } = calculateBedspaceStatus(block);
-        
-        return {
-          id: block.id,
-          name: block.name || "Unknown Hostel",
-          price: block.min_price ? `K ${block.min_price}` : "N/A",
-          beds: block.total_bedspaces || 0,
-          availableBeds: availableBeds,
-          rating: 0, // Not available from backend
-          reviews: 0, // Not available from backend
-          bedspaceStatus: bedspaceStatus,
-          image: Array.isArray(block.hostel_images) && block.hostel_images.length > 0 ? block.hostel_images[0] : null,
-        };
-      });
-      
-      setHostels(mappedHostels);
-    } catch (err) {
-      console.error("Error fetching hostels:", err);
-      setError("Failed to load hostels. Please try again.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchNotificationCount = async () => {
-    try {
-      const notifRes = await getNotificationCount().catch(() => ({ data: { unread_count: 0 } }));
-      setNotificationCount(notifRes?.data?.unread_count || 0);
-    } catch (e) {
-      console.error("Failed to fetch notification count:", e);
-    }
-  };
-
-  const onRefresh = () => {
-    setRefreshing(true);
-    fetchHostels().finally(() => setRefreshing(false));
-    fetchNotificationCount();
-  };
-
-  // Filter Logic
-  const filteredHostels = useMemo(() => {
-    let list = hostels.filter((hostel) =>
-      hostel.name.toLowerCase().includes(searchQuery.toLowerCase())
-    );
-
-    if (availabilityFilter !== "all") {
-      list = list.filter((hostel) => hostel.bedspaceStatus === availabilityFilter);
-    }
-
-    // No sort logic implemented to strictly keep all information and not add complexity beyond requested filter/search logic
-    return list;
-  }, [hostels, searchQuery, availabilityFilter]);
-
-
-  // Helper to get status colors (copied from modernized screens)
-  const getStatusColors = (status) => {
-    switch (status) {
-      case "available":
-        return { color: "#10b981", background: "#10b98120", text: "Available" };
-      case "limited":
-        return { color: "#f59e0b", background: "#f59e0b20", text: "Limited" };
-      case "full":
-        return { color: "#ef4444", background: "#ef444420", text: "Full" };
-      default:
-        return { color: colors.textMuted, background: colors.inputBackground, text: "Unknown" };
-    }
-  };
-
-
-  const renderModalContent = () => (
-    <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
-      <View style={[modalStyles.sheet, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        <ScrollView contentContainerStyle={modalStyles.scrollContent}>
-          <Text style={[modalStyles.heading, { color: colors.textDark }]}>Filter Hostels</Text>
-          
-          {/* Availability Filter */}
-          <Text style={[modalStyles.label, { color: colors.textDark, marginTop: 12 }]}>Availability Status</Text>
-          <View style={modalStyles.row}>
-            {filterStatusOptions.map((opt) => {
-              const status = getStatusColors(opt.value);
-              const isActive = availabilityFilter === opt.value;
-              const bgColor = isActive ? status.background : colors.inputBackground;
-              const textColor = isActive ? status.color : colors.textDark;
-
-              return (
-                <TouchableOpacity
-                  key={opt.value}
-                  style={[
-                    modalStyles.pill,
-                    { 
-                        backgroundColor: bgColor, 
-                        borderColor: isActive ? status.color : colors.border,
-                        borderWidth: 1, // Added border to pill style
-                    },
-                  ]}
-                  onPress={() => setAvailabilityFilter(opt.value)}
-                >
-                  <Text style={[modalStyles.pillText, { color: textColor, textTransform: "capitalize" }]}>{opt.label}</Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          {/* Apply Button */}
-          <View style={modalStyles.actions}>
-            <TouchableOpacity 
-                style={[modalStyles.btnPrimary, { backgroundColor: colors.primary }]} 
-                onPress={() => setFilterVisible(false)}
-            >
-              <Text style={modalStyles.btnTextPrimary}>
-                Apply Filters ({filteredHostels.length} results)
-              </Text>
-            </TouchableOpacity>
-          </View>
-        </ScrollView>
-      </View>
-    </TouchableWithoutFeedback>
-  );
-
-  return (
-    <View style={[styles.container, { paddingTop: insets.top, backgroundColor: colors.background }]}>
-      {/* Header - MODIFIED */}
-      <View style={styles.header}>
-        {/* Replaced menu button with "Search" text */}
-        <Text style={[styles.headerText, { color: colors.textDark }]}>Search</Text>
-        {/* Notification icon styled like Home screen */}
-        <TouchableOpacity 
-          style={[styles.notificationButton, { backgroundColor: colors.card }]}
-          onPress={() => router.push("/(tenant)/Notifications")}
-        >
-          <Ionicons name="notifications-outline" size={24} color={colors.primary} />
-          {notificationCount > 0 && (
-            <View style={[styles.redDot, { borderColor: colors.background }]}>
-              <Text style={styles.notifCountText}>{notificationCount > 9 ? '9+' : notificationCount}</Text>
-            </View>
-          )}
-        </TouchableOpacity>
-      </View>
-
-      {/* Search Bar - MODIFIED to include search state */}
-      <View style={[styles.searchContainer, { backgroundColor: colors.background, borderColor: colors.border }]}>
-        <Ionicons name="search" size={20} color={colors.textMuted} style={styles.searchIcon} />
-        <TextInput 
-          style={[styles.search, { color: colors.textDark }]} 
-          placeholder="Search..." 
-          placeholderTextColor={colors.placeholder}
-          value={searchQuery} // Connected to state
-          onChangeText={setSearchQuery} // Connected to state
-        />
-        <TouchableOpacity 
-            style={styles.filterButton}
-            onPress={() => setFilterVisible(true)} // Opens the modal
-        >
-          <Ionicons name="options-outline" size={20} color={colors.textMuted} />
-        </TouchableOpacity>
-      </View>
-
-      {/* Loading State */}
-      {loading && (
-        <View style={[styles.centerContainer, { backgroundColor: colors.background }]}>
-          <ActivityIndicator size="large" color={colors.primary} />
-          <Text style={[styles.loadingText, { color: colors.textMuted, marginTop: 12 }]}>Loading hostels...</Text>
-        </View>
-      )}
-
-      {/* Error State */}
-      {error && !loading && (
-        <View style={[styles.centerContainer, { backgroundColor: colors.background }]}>
-          <Ionicons name="alert-circle-outline" size={48} color={colors.primary} />
-          <Text style={[styles.errorText, { color: colors.textDark, marginTop: 12 }]}>{error}</Text>
-          <TouchableOpacity 
-            style={[styles.retryButton, { backgroundColor: colors.primary, marginTop: 16 }]}
-            onPress={fetchHostels}
-          >
-            <Text style={styles.retryButtonText}>Retry</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {/* Hostel Cards */}
-      {!loading && !error && (
-        <FlatList
-          data={filteredHostels} // Updated to use filtered data
-          keyExtractor={(item) => item.id}
-          numColumns={2}
-          contentContainerStyle={{ paddingBottom: 100 + insets.bottom }}
-          refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />
-          }
-          renderItem={({ item }) => (
-            <TouchableOpacity 
-              style={[ // Wrapped card in TouchableOpacity for navigation
-                  styles.card,
-                  { backgroundColor: colors.card, borderColor: colors.border }
-              ]}
-              onPress={() => router.push({ pathname: "/(tenant)/Searchview", params: { id: item.id, min_price: item.price || '', available_bedspaces: item.availableBeds || 0 } })}
-            >
-              {/* Image Placeholder */}
-              <View style={[styles.imagePlaceholder, { backgroundColor: colors.inputBackground }]}>
-                {item.image ? (
-                  <Image source={{ uri: item.image }} style={styles.hostelImage} resizeMode="cover" />
-                ) : (
-                  <Ionicons name="images-outline" size={24} color={colors.textMuted} />
-                )}
-              </View>
-              
-              {/* Price and Availability */}
-              <View style={styles.priceRow}>
-                <Text style={[styles.price, { color: colors.textDark }]}>{item.price}</Text>
-                <View style={[styles.availabilityPill, { 
-                  backgroundColor: item.bedspaceStatus === "available" ? "#10b98120" : 
-                                  item.bedspaceStatus === "limited" ? "#f59e0b20" : "#ef444420"
-                }]}>
-                  <Text style={[styles.availabilityText, { 
-                    color: item.bedspaceStatus === "available" ? "#10b981" : 
-                           item.bedspaceStatus === "limited" ? "#f59e0b" : "#ef4444"
-                  }]}>
-                    {item.bedspaceStatus === "available" ? `${item.availableBeds} available` : 
-                     item.bedspaceStatus === "limited" ? `${item.availableBeds} left` : 
-                     "Full"}
-                  </Text>
-                </View>
-              </View>
-              
-              {/* Hostel Name */}
-              <Text style={[styles.name, { color: colors.textDark }]} numberOfLines={1}>{item.name}</Text>
-              
-              {/* Bedspaces */}
-              <Text style={[styles.beds, { color: colors.textMuted }]}>{item.beds} total bedspaces</Text>
-              
-              {/* Rating and View Button Row */}
-              <View style={styles.bottomRow}>
-                <View style={styles.ratingContainer}>
-                  <Ionicons name="star" size={12} color="#FFD700" />
-                  <Text style={[styles.rating, { color: colors.textMuted }]}>{item.rating} ({item.reviews})</Text>
-                </View>
-                <View style={styles.viewButton}>
-                  <Text style={[styles.viewText, { color: colors.viewText }]}>View</Text>
-                </View>
-              </View>
-            </TouchableOpacity>
-          )}
-          ListEmptyComponent={() => (
-              <View style={styles.emptyListContainer}>
-                  <Ionicons name="alert-circle-outline" size={48} color={colors.textMuted} />
-                  <Text style={[styles.emptyListText, { color: colors.textDark }]}>No hostels match your criteria.</Text>
-                  <Text style={[styles.emptyListSubText, { color: colors.textMuted }]}>Try adjusting your filters or search query.</Text>
-              </View>
-          )}
-        />
-      )}
-
-      {/* Filter Modal */}
-      <Modal
-        visible={filterVisible}
-        animationType="slide"
-        transparent={true}
-        onRequestClose={() => setFilterVisible(false)}
-      >
-        <TouchableOpacity
-          style={modalStyles.backdrop}
-          activeOpacity={1}
-          onPress={() => {
-            Keyboard.dismiss();
-            setFilterVisible(false);
-          }}
-        >
-          {/* Prevent touches inside the sheet from closing the modal */}
-          <TouchableWithoutFeedback>{renderModalContent()}</TouchableWithoutFeedback>
-        </TouchableOpacity>
-      </Modal>
-
-      <BottomNav />
-    </View>
-  );
+  const { user, loadingAuth } = useAuth();
+  if (loadingAuth) return <ActivityIndicator accessibilityLabel="Loading search" />;
+  return <Listings key={user?.id ?? user?.email ?? "guest"} />;
 }
 
 const styles = StyleSheet.create({
-  container: { 
-    flex: 1, 
-  },
-  header: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-  },
-  headerText: { // Added style for the "Search" text
-    fontSize: 26,
-    fontWeight: "800",
-  },
-  headerButton: {
-    padding: 8,
-  },
-  // Added to match Home screen notification design
-  notificationButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    justifyContent: "center",
-    alignItems: "center",
-    elevation: 2,
-    shadowColor: "#000",
-    shadowOpacity: 0.05,
-    shadowOffset: { width: 0, height: 2 },
-    position: "relative",
-  },
-  searchContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    borderWidth: 1,
-    borderRadius: 8,
-    marginHorizontal: 16,
-    marginBottom: 16,
-    paddingHorizontal: 12,
-  },
-  searchIcon: {
-    marginRight: 8,
-  },
-  search: {
-    flex: 1,
-    paddingVertical: 12,
-    fontSize: 16,
-  },
-  filterButton: {
-    padding: 4,
-  },
-  card: {
-    width: '47%',
-    borderWidth: 1,
-    borderRadius: 20,
-    margin: 6,
-    padding: 12,
-    shadowColor: 'transparent',
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0,
-    shadowRadius: 0,
-    elevation: 0,
-  },
-  imagePlaceholder: {
-    height: 100,
-    borderRadius: 6,
-    justifyContent: "center",
-    alignItems: "center",
-    marginBottom: 8,
-    overflow: 'hidden',
-  },
-  hostelImage: {
-    width: '100%',
-    height: '100%',
-  },
-  priceRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 4,
-  },
-  price: { 
-    fontWeight: "bold", 
-    fontSize: 18,
-  },
-  availabilityPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 12,
-  },
-  availabilityText: {
-    fontSize: 10,
-    fontWeight: "500",
-  },
-  name: { 
-    fontSize: 14,
-    fontWeight: "500",
-    marginBottom: 4,
-  },
-  beds: { 
-    fontSize: 12, 
-    marginBottom: 8,
-  },
-  bottomRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  ratingContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  rating: {
-    fontSize: 12,
-    marginLeft: 2,
-  },
-  viewButton: { 
-    borderRadius: 20, 
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    backgroundColor: "#e5e7eb20",
-  },
-  viewText: { 
-    fontSize: 12,
-    fontWeight: "500",
-  },
-  // Red dot indicator styled like Home screen
-  redDot: { 
-    position: "absolute",
-    top: 10,
-    right: 12,
-    minWidth: 18,
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: "#ef4444",
-    borderWidth: 2,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: 4,
-  },
-  notifCountText: {
-    color: '#fff',
-    fontSize: 10,
-    fontWeight: '800',
-    lineHeight: 12,
-  },
-  centerContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-  },
-  loadingText: {
-    fontSize: 16,
-    fontWeight: '500',
-  },
-  errorText: {
-    fontSize: 16,
-    fontWeight: '600',
-    textAlign: 'center',
-  },
-  retryButton: {
-    paddingVertical: 12,
-    paddingHorizontal: 32,
-    borderRadius: 8,
-  },
-  retryButtonText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  emptyListContainer: { // Added for when filters yield no results
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 40,
-    marginTop: 20,
-  },
-  emptyListText: {
-    fontSize: 16,
-    fontWeight: '700',
-    marginTop: 10,
-  },
-  emptyListSubText: {
-    fontSize: 12,
-    marginTop: 4,
-  }
-});
-
-const modalStyles = StyleSheet.create({ // Added for Modal structure
-  backdrop: {
-    flex: 1,
-    justifyContent: "flex-end",
-    backgroundColor: "rgba(0,0,0,0.5)",
-  },
-  sheet: {
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
-    padding: 20,
-    borderWidth: 1,
-    maxHeight: '80%',
-  },
-  scrollContent: {
-    paddingBottom: 20,
-  },
-  heading: {
-    fontSize: 18,
-    fontWeight: "700",
-    marginBottom: 16,
-  },
-  label: {
-    fontSize: 14,
-    fontWeight: "600",
-    marginBottom: 8,
-  },
-  row: { 
-    flexDirection: "row", 
-    gap: 8, 
-    marginBottom: 8, 
-    flexWrap: "wrap" 
-  },
-  pill: { 
-    paddingVertical: 8, 
-    paddingHorizontal: 16, 
-    borderRadius: 20, 
-    // border is added inline
-  },
-  pillText: {
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  actions: { 
-    flexDirection: "row", 
-    justifyContent: "center", 
-    marginTop: 24, 
-  },
-  btnPrimary: { 
-    flex: 1, 
-    padding: 16, 
-    borderRadius: 8, 
-    alignItems: "center",
-  },
-  btnTextPrimary: {
-    color: "#fff",
-    fontSize: 16,
-    fontWeight: '700',
-  },
+  page: { flex: 1, minWidth: 0, paddingHorizontal: design.space.lg, gap: design.space.md },
+  title: { fontSize: design.type.title, fontWeight: "800" },
+  searchFields: { flexDirection: "row", flexWrap: "wrap", gap: design.space.md },
+  searchField: { flex: 1, flexBasis: 240, minWidth: 0 },
+  fieldLabel: { fontSize: design.type.label, fontWeight: "600", marginBottom: design.space.xs },
+  searchBox: { flexDirection: "row", alignItems: "center", gap: design.space.sm, borderWidth: 2,
+    borderRadius: design.radius.control, paddingHorizontal: design.space.md },
+  input: { flex: 1, minWidth: 0, fontSize: design.type.body, minHeight: design.target },
+  filters: { flexDirection: "row", flexWrap: "wrap", gap: design.space.sm },
+  listArea: { flex: 1, minWidth: 0 },
+  columns: { gap: design.space.md },
+  card: { borderWidth: 2, overflow: "hidden", borderRadius: design.radius.card, marginBottom: design.space.md },
+  cardBody: { padding: design.space.md, gap: design.space.sm },
+  photo: { width: "100%", height: 144, alignItems: "center", justifyContent: "center" },
+  priceRow: { flexDirection: "row", flexWrap: "wrap", gap: design.space.sm, alignItems: "center", justifyContent: "space-between" },
+  price: { fontSize: 18, fontWeight: "700" },
+  propertyName: { fontSize: 17, fontWeight: "700" },
+  link: { fontSize: design.type.label, fontWeight: "600" },
+  badge: { paddingHorizontal: design.space.sm, paddingVertical: design.space.xs, borderRadius: design.radius.pill,
+    fontSize: design.type.small, fontWeight: "600" },
+  counter: { position: "absolute", right: -3, top: -4, paddingHorizontal: 5, borderRadius: design.radius.pill },
+  message: { padding: design.space.lg, alignItems: "center", gap: design.space.sm },
 });

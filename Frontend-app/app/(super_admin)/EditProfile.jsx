@@ -36,6 +36,8 @@ export default function EditProfile() {
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const emailChanged = profileData && email.trim() !== profileData.email;
   const [phone, setPhone] = useState("");
   const [gender, setGender] = useState("");
 
@@ -76,7 +78,10 @@ export default function EditProfile() {
       setSaving(true);
       const formData = new FormData();
       formData.append("name", name);
-      formData.append("email", email);
+      if (emailChanged) {
+        formData.append("email", email.trim());
+        formData.append("current_password", currentPassword);
+      }
       formData.append("phone", phone);
       formData.append("gender", gender);
 
@@ -85,7 +90,6 @@ export default function EditProfile() {
         { text: "OK", onPress: () => router.back() }
       ]);
     } catch (err) {
-      console.error("Error updating profile:", err);
       const data = err?.response?.data;
       let message = "Failed to update profile. Please try again.";
       if (data && typeof data === "object") {
@@ -223,6 +227,20 @@ export default function EditProfile() {
                 autoCapitalize="none"
               />
             </View>
+
+            {emailChanged ? (
+              <View style={styles.inputGroup}>
+                <Text style={styles.inputLabel}>Current password</Text>
+                <TextInput
+                  accessibilityLabel="Current password"
+                  autoComplete="current-password"
+                  style={styles.input}
+                  value={currentPassword}
+                  onChangeText={setCurrentPassword}
+                  secureTextEntry
+                />
+              </View>
+            ) : null}
 
             <View style={styles.inputGroup}>
               <Text style={styles.inputLabel}>Phone Number</Text>

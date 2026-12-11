@@ -20,7 +20,8 @@ import {
   Alert,
   Linking,
 } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { useRouter } from "expo-router";
+import { useRegistrationDraft } from "../../../contexts/RegistrationDraftContext";
 import * as ImagePicker from "expo-image-picker";
 import * as ImageManipulator from 'expo-image-manipulator';
 import HeaderBack from "../../../components/HeaderBack";
@@ -31,7 +32,7 @@ import SignatureCanvas from 'react-native-signature-canvas';
 
 export default function LandlordOnboarding3() {
   const router = useRouter();
-  const params = useLocalSearchParams();
+  const { params, updateDraft } = useRegistrationDraft();
   const { colors } = useTheme();
 
   const [password, setPassword] = useState(params.password || "");
@@ -193,20 +194,19 @@ export default function LandlordOnboarding3() {
       return; 
     }
 
-    const nextParams = {
-      ...params,
+    updateDraft({
       password,
       password2: confirmPassword,
       signature,
       signatureAccepted: "true",
       acceptedTerms: "true",
-    };
+    });
 
     // If coming from review, go back to review; otherwise continue to next step
     if (params.fromReview === "true") {
-      router.replace({ pathname: "/Onboarding (Registration)/Landlord_Registration/LandlordOnboarding4", params: nextParams });
+      router.replace({ pathname: "/Onboarding (Registration)/Landlord_Registration/LandlordOnboarding4" });
     } else {
-      router.push({ pathname: "/Onboarding (Registration)/Landlord_Registration/LandlordOnboarding4", params: nextParams });
+      router.push({ pathname: "/Onboarding (Registration)/Landlord_Registration/LandlordOnboarding4" });
     }
   };
 

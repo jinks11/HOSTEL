@@ -1,0 +1,10 @@
+[run]
+source = HMS, apply, onboard, reports
+omit =
+    */migrations/*
+    */tests/*
+    */test*.py
+
+[report]
+show_missing = True
+fail_under = 80

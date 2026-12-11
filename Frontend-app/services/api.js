@@ -18,23 +18,29 @@ function getExpoHostIp() {
 const expoHostIp = getExpoHostIp();
 const autoDetectedDevBase = expoHostIp ? `http://${expoHostIp}:8000` : null;
 
-export let API_BASE =
-  EXPO_EXTRA.apiUrl ||
-  global.API_URL ||
-  process.env.EXPO_PUBLIC_API_BASE_URL ||
-  autoDetectedDevBase ||
-  "http://127.0.0.1:8000";
+const configuredApi = process.env.EXPO_PUBLIC_API_BASE_URL || EXPO_EXTRA.apiUrl;
 
-// Helper to change the API base at runtime (useful for testing emulators/devices)
+function validateApiBase(url) {
+  if (!__DEV__ && !/^https:\/\/[^/]+/i.test(url)) {
+    throw new Error("Set EXPO_PUBLIC_API_BASE_URL to the HTTPS API address for release builds.");
+  }
+  return url.replace(/\/+$/, "");
+}
+
+export let API_BASE = validateApiBase(
+  configuredApi || (__DEV__ && (global.API_URL || autoDetectedDevBase || "http://127.0.0.1:8000")) || "https://localhost:8000",
+);
+
 export function setApiBase(url) {
-  API_BASE = url;
-  client.defaults.baseURL = url;
+  API_BASE = validateApiBase(url);
+  client.defaults.baseURL = API_BASE;
 }
 
 // Axios client
 
 const client = axios.create({
   baseURL: API_BASE,
+  allowAbsoluteUrls: false,
   timeout: 20000,
   headers: { Accept: "application/json", "Content-Type": "application/json" },
 });
@@ -177,6 +183,11 @@ export async function loginRequest(identifier, password) {
 
 export async function logoutRequest() {
   try {
+    await unregisterPushDevice();
+  } catch {
+    // Offline logout still clears local credentials.
+  }
+  try {
     const refresh = await SecureStore.getItemAsync("refreshToken");
     if (refresh) {
       // send refresh token so backend can blacklist/revoke it
@@ -195,9 +206,6 @@ export async function logoutRequest() {
 // Register Landlord function - enhanced to match registerTenant
 export async function registerLandlord(payload = {}, profileImageUri = null, signatureUri = null) {
   try {
-    console.log("=== REGISTER LANDLORD ===");
-    console.log("Original payload:", payload);
-    console.log("Profile image URI:", profileImageUri);
     
     // Create a clean copy and ensure all values are proper strings (not arrays)
     const registrationPayload = {};
@@ -215,7 +223,6 @@ export async function registerLandlord(payload = {}, profileImageUri = null, sig
       }
     });
     
-    console.log("Processed payload:", registrationPayload);
     
     // Always use FormData to handle both image and non-image cases consistently
     const fd = new FormData();
@@ -224,13 +231,11 @@ export async function registerLandlord(payload = {}, profileImageUri = null, sig
     Object.entries(registrationPayload).forEach(([key, value]) => {
       if (value && value !== "") {
         fd.append(key, value);
-        console.log(`FormData field: ${key} = ${value}`);
       }
     });
 
     // Append profile picture if exists
     if (profileImageUri) {
-      console.log("Adding profile picture...");
       const filename = profileImageUri.split('/').pop() || 'profile.jpg';
       const type = filename.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
       
@@ -239,12 +244,10 @@ export async function registerLandlord(payload = {}, profileImageUri = null, sig
         name: filename,
         type: type,
       });
-      console.log(`Added profile_picture: ${filename}`);
     }
 
     // Append signature image if exists (backend expects landlord_signature)
     if (signatureUri) {
-      console.log("Adding landlord signature...");
       // Ensure filename has a valid extension; default to png
       const rawName = signatureUri.split('/').pop() || 'signature.png';
       const hasExt = /\.[a-zA-Z0-9]+$/.test(rawName);
@@ -256,10 +259,8 @@ export async function registerLandlord(payload = {}, profileImageUri = null, sig
         name: filename,
         type: type,
       });
-      console.log(`Added landlord_signature: ${filename} (${type})`);
     }
 
-    console.log("Sending FormData request...");
     
     // Use simple axios call without client for file uploads
     return await axios({
@@ -274,7 +275,6 @@ export async function registerLandlord(payload = {}, profileImageUri = null, sig
     });
     
   } catch (error) {
-    console.error("❌ REGISTER LANDLORD ERROR");
     
     // Extract more detailed error information
     let errorDetails = {
@@ -310,7 +310,6 @@ export async function registerLandlord(payload = {}, profileImageUri = null, sig
       errorDetails.request = 'No response received from server';
     }
     
-    console.error("Error details:", JSON.stringify(errorDetails, null, 2));
     
     // Create a more informative error
     const enhancedError = new Error(`Landlord registration failed: ${errorDetails.message}`);
@@ -321,10 +320,6 @@ export async function registerLandlord(payload = {}, profileImageUri = null, sig
  
 export async function registerTenant(payload = {}, profileImageUri = null, studentIdImageUri = null) {
   try {
-    console.log("=== REGISTER TENANT ===");
-    console.log("Original payload:", payload);
-    console.log("Profile image URI:", profileImageUri);
-    console.log("Student ID URI:", studentIdImageUri);
     
     // Create a clean copy and ensure all values are proper strings (not arrays)
     const registrationPayload = {};
@@ -342,7 +337,6 @@ export async function registerTenant(payload = {}, profileImageUri = null, stude
       }
     });
     
-    console.log("Processed payload:", registrationPayload);
     
     // Always use FormData to handle both image and non-image cases consistently
     const fd = new FormData();
@@ -351,13 +345,11 @@ export async function registerTenant(payload = {}, profileImageUri = null, stude
     Object.entries(registrationPayload).forEach(([key, value]) => {
       if (value && value !== "") {
         fd.append(key, value);
-        console.log(`FormData field: ${key} = ${value}`);
       }
     });
 
     // Append profile picture if exists
     if (profileImageUri) {
-      console.log("Adding profile picture...");
       const filename = profileImageUri.split('/').pop() || 'profile.jpg';
       const type = filename.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
       
@@ -366,12 +358,10 @@ export async function registerTenant(payload = {}, profileImageUri = null, stude
         name: filename,
         type: type,
       });
-      console.log(`Added profile_picture: ${filename}`);
     }
 
     // Append student ID if exists
     if (studentIdImageUri) {
-      console.log("Adding student ID...");
       const filename = studentIdImageUri.split('/').pop() || 'student_id.jpg';
       const type = filename.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
       
@@ -380,10 +370,8 @@ export async function registerTenant(payload = {}, profileImageUri = null, stude
         name: filename,
         type: type,
       });
-      console.log(`Added studentid: ${filename}`);
     }
 
-    console.log("Sending FormData request...");
     
     // Use simple axios call without client for file uploads
     return await axios({
@@ -398,7 +386,6 @@ export async function registerTenant(payload = {}, profileImageUri = null, stude
     });
     
   } catch (error) {
-    console.error("❌ REGISTER TENANT ERROR");
     
     // Extract more detailed error information
     let errorDetails = {
@@ -434,7 +421,6 @@ export async function registerTenant(payload = {}, profileImageUri = null, stude
       errorDetails.request = 'No response received from server';
     }
     
-    console.error("Error details:", JSON.stringify(errorDetails, null, 2));
     
     // Create a more informative error
     const enhancedError = new Error(`Registration failed: ${errorDetails.message}`);
@@ -504,6 +490,20 @@ export function deleteDamageReport(reportId) {
 export { toAbsoluteMediaUrl };
 
  // Profile helpers
+export async function loadPrivateImage(uri) {
+  if (!uri) return null;
+  const match = uri.match(/^(?:https?:\/\/[^/]+)?(\/media\/(?:student_IDs|landlord_signatures|reports)\/[^?#]+)$/i);
+  if (!match) return uri;
+
+  const { data } = await client.get(match[1], { responseType: "blob" });
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(data);
+  });
+}
+
 export function getProfile() {
   return client.get("/api/profile/");
 }
@@ -522,8 +522,8 @@ export function changePassword(passwordData) {
   return client.post("/api/auth/password-change/", passwordData);
 }
 
-export function deleteAccount() {
-  return client.delete("/api/auth/delete-account/");
+export function deleteAccount(currentPassword) {
+  return client.delete("/api/auth/delete-account/", { data: { current_password: currentPassword } });
 }
 
 export function resetPasswordRequest(email) {
@@ -749,4 +749,62 @@ export function removeFromWishlist(blockId) {
   return client.post('/api/wishlist/remove/', { block_id: blockId });
 }
 
+export function getApiError(error, fallback) {
+  const data = error.response?.data;
+  if (typeof data?.detail === "string") return data.detail;
+  if (data && typeof data === "object") {
+    const message = Object.values(data).flat().find((value) => typeof value === "string");
+    if (message) return message;
+  }
+  return fallback;
+}
+
+export function getGroupApplications() {
+  return client.get("/apply/group-applications/");
+}
+
+export function createGroupApplication(block) {
+  return client.post("/apply/group-applications/", { block });
+}
+
+export function getGroupApplication(groupId) {
+  return client.get(`/apply/group-applications/${groupId}/`);
+}
+
+export function updateGroupApplication(groupId, action) {
+  return client.post(`/apply/group-applications/${groupId}/`, { action });
+}
+
 export default client;
+export function decideRenewal(id, decision, signedName) {
+  return client.post(`/apply/renewals/${id}/decision/`, { decision, signed_name: signedName });
+}
+
+export function startRenewalPayment(contractId, renewalId) {
+  return initiatePayment(contractId, { renewal_id: renewalId, payment_method: 'bank_transfer' });
+}
+
+export function simulateCheckout(reference, action) {
+  return client.post(`/api/payments/simulate/${encodeURIComponent(reference)}/`, { action });
+}
+
+export function getNotificationPreferences() {
+  return client.get("/api/profile/notification-preferences/");
+}
+
+export function updateNotificationPreferences(preferences) {
+  return client.patch("/api/profile/notification-preferences/", preferences);
+}
+
+export async function registerPushDevice(token) {
+  await client.post("/api/profile/push-device/", { token });
+  await SecureStore.setItemAsync("pushDeviceToken", token);
+}
+
+export async function unregisterPushDevice() {
+  const token = await SecureStore.getItemAsync("pushDeviceToken");
+  if (token) {
+    await client.delete("/api/profile/push-device/", { data: { token } });
+    await SecureStore.deleteItemAsync("pushDeviceToken");
+  }
+}

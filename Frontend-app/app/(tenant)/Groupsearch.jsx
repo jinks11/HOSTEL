@@ -1,273 +1,97 @@
-/*
-Overview:
-- Tenant screen for searching and joining groups.
-- Rendered under global providers from `_layout.jsx` (Auth, Theme, Safe Area).
-- Provides search/filter and join actions; routed via Expo Router.
-FEATURE WILL BE IMPLEMENTED IN A LATER ITERATION OF THE SYSTEM..
-*/
-
-import React, { useState } from "react";
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, TextInput } from "react-native";
-import { useRouter } from "expo-router";
-import { Ionicons } from "@expo/vector-icons";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import React, { useCallback, useState } from "react";
+import { ActivityIndicator, ScrollView, Text, View } from "react-native";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { FormButton, FormField, formStyles } from "../../components/FormControls";
+import { SafeAreaView } from "react-native-safe-area-context";
+import HeaderBack from "../../components/HeaderBack";
 import { useTheme } from "../../contexts/ThemeContext";
+import { createGroupApplication, getApiError, getGroupApplications, getHostelBlock } from "../../services/api";
 
 export default function GroupSearch() {
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
+  const { hostelId } = useLocalSearchParams();
   const { colors } = useTheme();
-  const [selectedContacts, setSelectedContacts] = useState([]);
-  const [searchText, setSearchText] = useState("");
+  const router = useRouter();
+  const [invitation, setInvitation] = useState("");
+  const [groups, setGroups] = useState([]);
+  const [hostel, setHostel] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState("");
 
-  const contacts = [
-    { id: "1", name: "Chipo Mwansa", phone: "+260 955 876 543" },
-    { id: "2", name: "Liseli Phiri", phone: "+260 972 135 790" },
-    { id: "3", name: "Mutinta Banda", phone: "+260 977 654 321" },
-    { id: "4", name: "Luyando Mulenga", phone: "+260 965 432 198" },
-  ];
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    const hostelRequest = hostelId ? getHostelBlock(hostelId) : Promise.resolve(null);
+    Promise.all([getGroupApplications(), hostelRequest])
+      .then(([list, details]) => {
+        if (!active) return;
+        setGroups(list.data.results ?? list.data);
+        setHostel(details?.data ?? null);
+      })
+      .catch((failure) => {
+        if (active) setError(getApiError(failure, "Could not load your groups."));
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [hostelId]));
 
-  const filteredContacts = contacts.filter(contact =>
-    contact.name.toLowerCase().includes(searchText.toLowerCase()) ||
-    contact.phone.includes(searchText)
-  );
+  const openGroup = (groupId) => router.push({ pathname: "/Groupconfirmationpage", params: { groupId } });
 
-  const addContact = (contact) => {
-    if (!selectedContacts.find(c => c.id === contact.id)) {
-      setSelectedContacts([...selectedContacts, contact]);
+  const openInvite = () => {
+    const id = invitation.trim().match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i)?.[0];
+    if (id) openGroup(id);
+    else setError("Paste a valid invitation link.");
+  };
+
+  const create = async () => {
+    setCreating(true);
+    setError("");
+    try {
+      const { data } = await createGroupApplication(hostel.id);
+      openGroup(data.id);
+    } catch (failure) {
+      setError(getApiError(failure, "Could not create a group."));
+    } finally {
+      setCreating(false);
     }
   };
 
-  const removeContact = (contactId) => {
-    setSelectedContacts(selectedContacts.filter(c => c.id !== contactId));
-  };
-
-  const isContactSelected = (contactId) => {
-    return selectedContacts.some(c => c.id === contactId);
-  };
-
-  const handleApplyAsGroup = () => {
-    // Navigate to group application form
-    router.push("/Groupconfirmationpage");
-  };
+  const ownDraft = groups.find((group) => group.block === hostel?.id && group.is_organizer && !group.submitted_at);
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top, backgroundColor: colors.background }]}>
-      {/* Header */}
-      <View style={styles.header}>
-        <TouchableOpacity style={styles.headerButton}>
-          <Ionicons name="menu" size={24} color={colors.textDark} />
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.headerButton}>
-          <Ionicons name="notifications-outline" size={24} color={colors.textDark} />
-        </TouchableOpacity>
-      </View>
-
-      {/* Search Bar */}
-      <View style={[styles.searchContainer, { backgroundColor: colors.background, borderColor: colors.border }]}>
-        <Ionicons name="search" size={20} color={colors.textMuted} style={styles.searchIcon} />
-        <TextInput 
-          style={[styles.search, { color: colors.textDark }]} 
-          placeholder="Search..." 
-          placeholderTextColor={colors.placeholder}
-          value={searchText}
-          onChangeText={setSearchText}
-        />
-        <TouchableOpacity style={styles.filterButton}>
-          <Ionicons name="options-outline" size={20} color={colors.textMuted} />
-        </TouchableOpacity>
-      </View>
-
-      <ScrollView style={styles.scrollView} showsVerticalScrollIndicator={false}>
-        {/* Contact List */}
-        <View style={styles.contactsContainer}>
-          {filteredContacts.map((contact) => (
-            <View key={contact.id} style={[styles.contactItem, { borderBottomColor: colors.border }]}>
-              <View style={[styles.profilePicture, { backgroundColor: colors.inputBackground }]}>
-                <Ionicons name="images-outline" size={24} color={colors.textMuted} />
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
+      <HeaderBack onPress={() => router.canGoBack() ? router.back() : router.replace("/(tenant)/Home")} />
+      <ScrollView contentContainerStyle={formStyles.page} keyboardShouldPersistTaps="handled">
+        <Text accessibilityRole="header" style={[formStyles.title, { color: colors.textDark }]}>Group applications</Text>
+        {error ? <Text accessibilityRole="alert" style={formStyles.error}>{error}</Text> : null}
+        <FormField label="Invitation link" value={invitation} onChangeText={setInvitation} autoCapitalize="none" />
+        <FormButton label="Open invitation" secondary onPress={openInvite} disabled={!invitation.trim()} />
+        {loading ? <ActivityIndicator color={colors.primary} /> : (
+          <>
+            {hostel && !ownDraft && (
+              <View style={[formStyles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <Text style={[formStyles.heading, { color: colors.textDark }]}>{hostel.name}</Text>
+                <Text style={[formStyles.body, { color: colors.textMuted }]}>Create a group and share an invitation with the students applying with you.</Text>
+                <FormButton label={creating ? "Creating…" : "Create group"} onPress={create} disabled={creating} />
               </View>
-              <View style={styles.contactInfo}>
-                <Text style={[styles.contactName, { color: colors.textDark }]}>{contact.name}</Text>
-                <Text style={[styles.contactPhone, { color: colors.textMuted }]}>{contact.phone}</Text>
+            )}
+            {groups.map((group) => (
+              <View key={group.id} style={[formStyles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <Text style={[formStyles.heading, { color: colors.textDark }]}>{group.hostel_name}</Text>
+                <Text style={[formStyles.body, { color: colors.textMuted }]}>{group.member_count} joined · {group.submitted_at ? "Submitted" : "Awaiting submission"}</Text>
+                <FormButton label="Open group" secondary onPress={() => openGroup(group.id)} />
               </View>
-              <TouchableOpacity 
-                style={styles.addButton}
-                onPress={() => addContact(contact)}
-                disabled={isContactSelected(contact.id)}
-              >
-                <Text style={[
-                  styles.addButtonText,
-                  { color: isContactSelected(contact.id) ? colors.textMuted : colors.primary }
-                ]}>
-                  {isContactSelected(contact.id) ? "Added" : "Add"}
-                </Text>
-              </TouchableOpacity>
-            </View>
-          ))}
-        </View>
-
-        {/* Selected Contacts */}
-        {selectedContacts.length > 0 && (
-          <View style={styles.selectedContainer}>
-            <Text style={[styles.selectedTitle, { color: colors.textDark }]}>Selected Contacts</Text>
-            <View style={styles.selectedContacts}>
-              {selectedContacts.map((contact) => (
-                <View key={contact.id} style={styles.selectedContact}>
-                  <View style={[styles.selectedProfilePicture, { backgroundColor: colors.inputBackground }]}>
-                    <Ionicons name="images-outline" size={20} color={colors.textMuted} />
-                  </View>
-                  <TouchableOpacity 
-                    style={[styles.removeButton, { backgroundColor: colors.primary }]}
-                    onPress={() => removeContact(contact.id)}
-                  >
-                    <Ionicons name="close" size={12} color="#fff" />
-                  </TouchableOpacity>
-                </View>
-              ))}
-            </View>
-          </View>
+            ))}
+            {!hostel && !groups.length && !error && (
+              <>
+                <Text style={[formStyles.body, { color: colors.textMuted }]}>Choose a hostel to start a group application.</Text>
+                <FormButton label="Search hostels" onPress={() => router.push("/(tenant)/Search")} />
+              </>
+            )}
+          </>
         )}
       </ScrollView>
-
-      {/* Apply Button */}
-      <View style={[styles.applyButtonContainer, { paddingBottom: insets.bottom + 12, backgroundColor: colors.background, borderTopColor: colors.border }]}>
-        <TouchableOpacity 
-          style={[
-            styles.applyButton,
-            { backgroundColor: selectedContacts.length === 0 ? colors.border : colors.primary }
-          ]}
-          onPress={handleApplyAsGroup}
-          disabled={selectedContacts.length === 0}
-        >
-          <Text style={styles.applyButtonText}>Apply as a Group</Text>
-        </TouchableOpacity>
-      </View>
-    </View>
+    </SafeAreaView>
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  header: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-  },
-  headerButton: {
-    padding: 8,
-  },
-  searchContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    borderWidth: 1,
-    borderRadius: 8,
-    marginHorizontal: 16,
-    marginBottom: 16,
-    paddingHorizontal: 12,
-  },
-  searchIcon: {
-    marginRight: 8,
-  },
-  search: {
-    flex: 1,
-    paddingVertical: 12,
-    fontSize: 16,
-  },
-  filterButton: {
-    padding: 4,
-  },
-  scrollView: {
-    flex: 1,
-    paddingHorizontal: 16,
-  },
-  contactsContainer: {
-    marginBottom: 20,
-  },
-  contactItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingVertical: 16,
-    borderBottomWidth: 1,
-  },
-  profilePicture: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    justifyContent: "center",
-    alignItems: "center",
-    marginRight: 12,
-  },
-  contactInfo: {
-    flex: 1,
-  },
-  contactName: {
-    fontSize: 16,
-    fontWeight: "bold",
-    marginBottom: 4,
-  },
-  contactPhone: {
-    fontSize: 14,
-  },
-  addButton: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 6,
-  },
-  addButtonText: {
-    fontSize: 14,
-    fontWeight: "500",
-  },
-  selectedContainer: {
-    marginBottom: 20,
-  },
-  selectedTitle: {
-    fontSize: 16,
-    fontWeight: "600",
-    marginBottom: 12,
-  },
-  selectedContacts: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-  },
-  selectedContact: {
-    marginRight: 12,
-    marginBottom: 12,
-    position: "relative",
-  },
-  selectedProfilePicture: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  removeButton: {
-    position: "absolute",
-    top: -5,
-    right: -5,
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  applyButtonContainer: {
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderTopWidth: 1,
-  },
-  applyButton: {
-    paddingVertical: 16,
-    borderRadius: 8,
-    alignItems: "center",
-  },
-  applyButtonText: {
-    color: "#fff",
-    fontSize: 16,
-    fontWeight: "600",
-  },
-});

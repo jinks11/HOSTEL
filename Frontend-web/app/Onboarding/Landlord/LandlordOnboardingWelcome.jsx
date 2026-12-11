@@ -4,9 +4,11 @@ import { View, Text, TouchableOpacity, StyleSheet, ScrollView } from "react-nati
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../../../contexts/ThemeContext";
+import { useLandlordDraft } from "../../../contexts/LandlordDraftContext";
 
 export default function LandlordOnboarding1() {
   const router = useRouter();
+  const { resetDraft } = useLandlordDraft();
   const { colors } = useTheme();
 
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -50,7 +52,10 @@ export default function LandlordOnboarding1() {
 
         <TouchableOpacity
           style={[styles.ctaButton, { backgroundColor: colors.primary }]}
-          onPress={() => router.push("/Onboarding/Landlord/LandlordOnboarding1")}
+          onPress={() => {
+            resetDraft();
+            router.push("/Onboarding/Landlord/LandlordOnboarding1");
+          }}
         >
           <Text style={styles.ctaText}>Let's go!</Text>
         </TouchableOpacity>

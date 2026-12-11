@@ -1,64 +1,150 @@
 from django.utils import timezone
 from django.forms import ValidationError as DjangoValidationError
 from django.shortcuts import get_object_or_404
-from django.db.models import Sum, Count
+from django.db import transaction
+from django.db.models import Count, Prefetch, Q, Sum
 from django.db.models.functions import TruncMonth, TruncYear
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
-from rest_framework import generics, status
+from rest_framework import generics, serializers, status
 from rest_framework.views import APIView
 
 from django.conf import settings
 
-from .models import Application, Payment, Contract
+from .models import Application, Payment, Contract, STATUS_MOVED_OUT, STATUS_PAID, lock_payment_payer
 from apply.API.serializers import ApplicationCreateSerializer, ApplicationDetailSerializer, PaymentInitiateSerializer, PaymentSerializer, PaymentHistorySerializer
 from apply.services.payment_gateway import payment_gateway
+from apply.services.notification import send_notification
 from onboard.permissions import *
 from onboard.models import HostelBlock
-from .models import Application, ContractTemplate, Contract, STATUS_PENDING, STATUS_OFFERED, STATUS_ACCEPTED, STATUS_CANCELLED, Notification
+from onboard.validators import validate_image
+from onboard.API.views import _allowed_gender_policies_for_user
+from .models import Application, ContractTemplate, Contract, GroupApplication, STATUS_PENDING, STATUS_OFFERED, STATUS_ACCEPTED, STATUS_CANCELLED, STATUS_EXPIRED, Notification
 from .API.serializers import *
 from onboard.permissions import IsLandlordUser
 from .utils import html_to_pdf_and_attach, render_contract_html
 
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 import json
 import logging
 
 # Create your views here.
 
 def _is_block_manager(user, block):
-    if getattr(user, "is_superuser", False):
-        return True
-    if hasattr(block, "landlord_id") and block.landlord_id == getattr(user, "pk", None):
-        return True
-    
-    #Also check if user has is_landlord flag set
-    if getattr(user, "is_landlord", False):
-        return True
-    
-    # Fallback: Check Landlord group membership
-    return user.groups.filter(name="Landlord").exists()
+    return user.is_superuser or block.landlord_id == user.pk
 
 class ApplicationCreateView(generics.CreateAPIView):
-    """Students create block-level applications. Authentication required."""
-    permission_classes = [IsAuthenticated]
+    """Students create block-level applications."""
+    permission_classes = [IsStudentUser]
     serializer_class = ApplicationCreateSerializer
     queryset = Application.objects.all()
 
+    @transaction.atomic
     def perform_create(self, serializer):
-        """Set the authenticated user as the applicant and create a notification"""
-        application = serializer.save(applicant=self.request.user)
-        
-        # Create notification for the applicant (tenant)
-        hostel_block = application.block
-        Notification.objects.create(
-            recipient=self.request.user,
-            notification_type='application_received',
-            title='Application Submitted',
-            message=f'You have applied for accommodation at {hostel_block.name}. Your application has been sent to the hostel landlord.',
-            related_application=application,
-            related_hostel=hostel_block,
-        )
+        block = get_object_or_404(HostelBlock.objects.select_for_update(), pk=serializer.validated_data['block'].pk)
+        allowed_policies = _allowed_gender_policies_for_user(self.request.user)
+        if allowed_policies is not None and block.gender_policy not in allowed_policies:
+            raise serializers.ValidationError({'block': 'This hostel does not match your eligibility.'})
+        serializer.validate({'block': block})
+        application = serializer.save(applicant=self.request.user, block=block)
+        _notify_application_submitted(application)
+
+
+def _notify_application_submitted(application):
+    block = application.block
+    send_notification(
+        recipient=application.applicant,
+        notification_type='application_received',
+        title='Application Submitted',
+        message=f'You have applied for accommodation at {block.name}. Your application has been sent to the hostel landlord.',
+        related_application=application,
+        related_hostel=block,
+    )
+
+
+def _validate_group_member(block, member):
+    allowed_policies = _allowed_gender_policies_for_user(member)
+    if allowed_policies is not None and block.gender_policy not in allowed_policies:
+        raise serializers.ValidationError({'detail': 'A group member does not meet this hostel’s gender policy.'})
+
+    application = ApplicationCreateSerializer(data={'block': block.pk}, context={'applicant': member})
+    application.is_valid(raise_exception=True)
+    return application
+
+
+class GroupApplicationListCreateView(generics.ListCreateAPIView):
+    permission_classes = [IsStudentUser]
+    serializer_class = GroupApplicationSerializer
+
+    def get_queryset(self):
+        return GroupApplication.objects.filter(members=self.request.user).select_related('block').order_by('submitted_at')
+
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        block = get_object_or_404(HostelBlock.objects.select_for_update(), pk=serializer.validated_data['block'].pk)
+        group = GroupApplication.objects.filter(block=block, organizer=request.user, submitted_at__isnull=True).first()
+        if group is not None:
+            return Response(self.get_serializer(group).data)
+
+        _validate_group_member(block, request.user)
+        group = GroupApplication.objects.create(block=block, organizer=request.user)
+        group.members.add(request.user)
+        return Response(self.get_serializer(group).data, status=status.HTTP_201_CREATED)
+
+
+class GroupApplicationDetailView(generics.GenericAPIView):
+    permission_classes = [IsStudentUser]
+    serializer_class = GroupApplicationSerializer
+
+    def get(self, request, pk):
+        group = get_object_or_404(GroupApplication.objects.select_related('block'), pk=pk)
+        return Response(self.get_serializer(group).data)
+
+    @transaction.atomic
+    def post(self, request, pk):
+        group = get_object_or_404(GroupApplication.objects.select_for_update(), pk=pk)
+        action = request.data.get('action')
+        is_organizer = group.organizer_id == request.user.pk
+
+        if action == 'submit' and not is_organizer:
+            return Response({'detail': 'Only the organizer can submit this group.'}, status=status.HTTP_403_FORBIDDEN)
+        if group.submitted_at:
+            if action == 'submit':
+                return Response(self.get_serializer(group).data)
+            raise serializers.ValidationError({'detail': 'This group has already submitted its applications.'})
+
+        if action == 'join':
+            _validate_group_member(group.block, request.user)
+            group.members.add(request.user)
+        elif action == 'leave':
+            if is_organizer:
+                raise serializers.ValidationError({'detail': 'The organizer cannot leave the group.'})
+            group.members.remove(request.user)
+        elif action == 'submit':
+            self.submit_group(group)
+        else:
+            raise serializers.ValidationError({'detail': 'Use join, leave, or submit.'})
+
+        return Response(self.get_serializer(group).data)
+
+    def submit_group(self, group):
+        block = get_object_or_404(HostelBlock.objects.select_for_update(), pk=group.block_id)
+        members = list(group.members.order_by('pk'))
+        if len(members) < 2:
+            raise serializers.ValidationError({'detail': 'At least two students must join before you can submit.'})
+        if block.open_bedspaces < len(members):
+            raise serializers.ValidationError({'detail': 'This hostel does not have enough available bedspaces for the group.'})
+
+        for member in members:
+            serializer = _validate_group_member(block, member)
+            application = serializer.save(applicant=member, block=block, group=group)
+            _notify_application_submitted(application)
+
+        group.submitted_at = timezone.now()
+        group.save(update_fields=['submitted_at'])
 
 class UserApplicationListView(generics.ListAPIView):
     """List applications made by the authenticated user."""
@@ -69,9 +155,12 @@ class UserApplicationListView(generics.ListAPIView):
         return Application.objects.filter(applicant = self.request.user).order_by("-created_at")
     
 class LandlordApplicationListView(generics.ListAPIView):
-    """List all applications for blocks managed by the landlord/block manager."""
-    permission_classes = [AllowAny]
-    serializer_class = ApplicationDetailSerializer
+    """
+    List all applications for blocks managed by the authenticated landlord.
+    Supports optional `?block=` / `?block_id=` and `?status=` query parameters.
+    """
+    permission_classes = [IsAuthenticated, IsLandlordUser]
+    serializer_class = LandlordApplicationDetailSerializer
 
     def get_queryset(self):
         user = self.request.user
@@ -79,7 +168,21 @@ class LandlordApplicationListView(generics.ListAPIView):
             return Application.objects.none()
         # blocks managed by this user
         blocks = HostelBlock.objects.filter(landlord=user)
-        return Application.objects.filter(block__in=blocks).order_by("-created_at")
+        qs = Application.objects.filter(block__in=blocks).select_related("applicant", "block").prefetch_related(
+            "caretaker_recommendations__caretaker",
+        )
+
+        block_id = self.request.query_params.get("block") or self.request.query_params.get("block_id")
+        if block_id:
+            qs = qs.filter(block_id=block_id)
+
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            statuses = [s.strip().upper() for s in status_param.split(",") if s.strip()]
+            if statuses:
+                qs = qs.filter(status__in=statuses)
+
+        return qs.order_by("-created_at")
     
 class ApplicantProfileView(generics.RetrieveAPIView):
     """
@@ -111,8 +214,9 @@ class ApplicationReviewView(generics.GenericAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = ApplicationDetailSerializer
 
+    @transaction.atomic
     def post(self, request, pk, *args, **kwargs):
-        app = get_object_or_404(Application, pk=pk)
+        app = get_object_or_404(Application.objects.select_for_update(), pk=pk)
         block = app.block # application is block-level now
 
         if not _is_block_manager(request.user, block):
@@ -168,8 +272,9 @@ class ApplicationAcceptView(generics.GenericAPIView):
     queryset = Application.objects.all()
     serializer_class = ApplicationDetailSerializer
 
+    @transaction.atomic
     def post(self, request, pk, *args, **kwargs):
-        application = get_object_or_404(Application, pk=pk)
+        application = get_object_or_404(Application.objects.select_for_update(), pk=pk)
 
         # Only the applicant can accept their own application
         if application.applicant != request.user:
@@ -201,6 +306,9 @@ class ApplicationAcceptView(generics.GenericAPIView):
                 )
             else:
                 contract = application.contract
+
+            from apply.services.notification import notify_landlord_accepted
+            notify_landlord_accepted(application)
             
             return Response(
                 {
@@ -220,6 +328,43 @@ class ApplicationAcceptView(generics.GenericAPIView):
                 {"detail": f"Error accepting application: {str(e)}"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
+
+class ApplicationDeclineView(generics.GenericAPIView):
+    """Let the applicant decline an offer and send the landlord their optional reason."""
+
+    permission_classes = [IsAuthenticated]
+    serializer_class = ApplicationDetailSerializer
+
+    @transaction.atomic
+    def post(self, request, pk):
+        application = get_object_or_404(Application.objects.select_for_update(), pk=pk, applicant=request.user)
+        if application.status == STATUS_CANCELLED:
+            return Response(self.get_serializer(application).data)
+        if application.status != STATUS_OFFERED:
+            raise serializers.ValidationError({'detail': 'Only an outstanding offer can be declined.'})
+
+        reason = serializers.CharField(max_length=1000, allow_blank=True).run_validation(request.data.get('reason', ''))
+        contract = Contract.objects.filter(application=application).first()
+        if contract and contract.immutable:
+            raise serializers.ValidationError({'detail': 'A signed contract cannot be declined.'})
+
+        application.withdraw()
+        if contract:
+            contract.delete()
+
+        message = f'{request.user.name or request.user.email} declined the offer for {application.block.name}.'
+        if reason:
+            message += f' Reason: {reason}'
+        send_notification(
+            recipient=application.block.landlord,
+            notification_type='application_rejected',
+            title='Offer Declined',
+            message=message,
+            related_application=application,
+            related_hostel=application.block,
+        )
+        return Response(self.get_serializer(application).data)
+
 
 class ApplicationCancelView(generics.GenericAPIView):
     """
@@ -249,7 +394,7 @@ class ApplicationCancelView(generics.GenericAPIView):
             
             # Create notification for the applicant (tenant)
             hostel_block = application.block
-            Notification.objects.create(
+            send_notification(
                 recipient=request.user,
                 notification_type='application_rejected',
                 title='Application Cancelled',
@@ -284,8 +429,9 @@ class ContractFillView(generics.UpdateAPIView):
     # Applicants may fill; rely on applicant-id check below rather than role-based blocker
     permission_classes = [IsAuthenticated]
     serializer_class = ContractFillSerializer
-    queryset = Contract.objects.all()
+    queryset = Contract.objects.select_for_update()
 
+    @transaction.atomic
     def update(self, request, *args, **kwargs):
         contract = self.get_object()
 
@@ -332,7 +478,9 @@ class ContractTemplateCreateView(generics.CreateAPIView):
     queryset = ContractTemplate.objects.all()
 
     def perform_create(self, serializer):
-        serializer.save(landlord=self.request.user)
+        if serializer.validated_data['block'].landlord_id != self.request.user.pk:
+            self.permission_denied(self.request)
+        serializer.save()
 
 # List contract templates for blocks managed by the landlord
 class ContractTemplateListView(generics.ListAPIView):
@@ -341,10 +489,41 @@ class ContractTemplateListView(generics.ListAPIView):
 
     def get_queryset(self):
         block_id = self.request.query_params.get("block")
-        qs = ContractTemplate.objects.filter(landlord=self.request.user)
+        qs = ContractTemplate.objects.filter(block__landlord=self.request.user)
         if block_id:
             qs = qs.filter(block_id=block_id)
         return qs.order_by("-created_at")
+
+class HostelContractTemplateView(APIView):
+    permission_classes = [IsLandlordUser]
+
+    def get(self, request, pk):
+        block = get_object_or_404(HostelBlock, pk=pk, landlord=request.user)
+        template = ContractTemplate.current_for(block)
+        return Response({
+            'title': template.title if template else ContractTemplate.default_title(block),
+            'hostel_terms': block.hostel_terms or '',
+            'rules': block.rules or '',
+        })
+
+    @transaction.atomic
+    def patch(self, request, pk):
+        block = get_object_or_404(HostelBlock.objects.select_for_update(), pk=pk, landlord=request.user)
+        serializer = HostelContractTemplateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        title = serializer.validated_data['title']
+        template = ContractTemplate.current_for(block)
+        if template is None:
+            ContractTemplate.objects.create(block=block, title=title)
+        elif template.title != title:
+            template.title = title
+            template.save(update_fields=['title', 'updated_at'])
+
+        block.hostel_terms = serializer.validated_data['hostel_terms']
+        block.rules = serializer.validated_data['rules']
+        block.save(update_fields=['hostel_terms', 'rules'])
+        return Response(serializer.data)
+
 
 # Applicant views/creates contract for their approved application
 class ContractDetailView(generics.RetrieveAPIView):
@@ -356,7 +535,7 @@ class ContractDetailView(generics.RetrieveAPIView):
         obj = super().get_object()
         # only applicant or landlord may view/update (updates prevented once immutable)
         user = self.request.user
-        if obj.application.applicant_id != user.pk and not obj.application.block.landlord_id == user.pk and not user.groups.filter(name="Landlord").exists():
+        if obj.application.applicant_id != user.pk and not _is_block_manager(user, obj.application.block):
             self.permission_denied(self.request, message="Not authorized to create contract for this application.")
         return obj
 
@@ -376,8 +555,7 @@ class ContractDownloadView(APIView):
         # Check permissions
         user = request.user
         if (contract.application.applicant_id != user.pk and 
-            contract.application.block.landlord_id != user.pk and 
-            not user.groups.filter(name="Landlord").exists()):
+            not _is_block_manager(user, contract.application.block)):
             return Response(
                 {"error": "Not authorized to download this contract"},
                 status=status.HTTP_403_FORBIDDEN
@@ -402,6 +580,7 @@ class ContractDownloadView(APIView):
             content_type='application/pdf'
         )
         response['Content-Disposition'] = f'attachment; filename="contract_{contract.id}.pdf"'
+        response['Cache-Control'] = 'private, no-store'
         return response
     
 class ContractCreateView(generics.CreateAPIView):
@@ -429,21 +608,21 @@ class ContractCreateView(generics.CreateAPIView):
         serializer.save()
 class ContractFinalizeView(generics.GenericAPIView):
     """
-    Finalize a contract by supplying either contract_html ot contract_url.
-    Generates PDF server-side, attaches it, and marks contract immutable.
-    Only applicant OR block landlord/manager may finalize (typically applicant).
+    Accept the tenant's signature, generate a PDF, and seal the contract.
+    Only the applicant can sign the contract.
     """
     permission_classes =  [IsAuthenticated]
     serializer_class = ContractSerializer
     queryset = Contract.objects.all()
 
+    @transaction.atomic
     def post(self, request, pk, *args, **kwargs):
-        contract = get_object_or_404(Contract, pk=pk)
+        contract = get_object_or_404(Contract.objects.select_for_update(), pk=pk)
         user = request.user
-        app_obj = contract.application
+        app_obj = get_object_or_404(Application.objects.select_for_update(), pk=contract.application_id)
 
         # permission check
-        if app_obj.applicant_id != user.pk and not _is_block_manager(user, app_obj.block):
+        if app_obj.applicant_id != user.pk:
             return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
         if contract.immutable:
             return Response({"detail": "Contract already finalized."}, status=status.HTTP_400_BAD_REQUEST)
@@ -458,50 +637,47 @@ class ContractFinalizeView(generics.GenericAPIView):
             if today > app_obj.accept_deadline:
                 return Response({"detail": "Offer has expired."}, status=status.HTTP_400_BAD_REQUEST)
         
+        expected_revision = request.data.get('template_revision')
+        app_obj.block = HostelBlock.objects.select_for_update().get(pk=app_obj.block_id)
+        contract.application = app_obj
+        if expected_revision is not None and expected_revision != contract.template_revision:
+            return Response(
+                {'detail': 'The contract template changed. Review the updated terms before signing.'},
+                status=status.HTTP_409_CONFLICT,
+            )
+
         # Expect signature_image upload (base64 or file)
         signature_image = request.FILES.get("signature_image")
         if not signature_image:
             return Response({"detail": "signature_image is required to finalize contract."}, status=status.HTTP_400_BAD_REQUEST)
         
-        # Validate imge file type
-        allowed_types = ['image/jpeg', 'image/jpg', 'image/png']
-        if signature_image.content_type not in allowed_types:
-            return Response({"detail": "Invalid image type. Allowed types are JPEG and PNG."}, status=status.HTTP_400_BAD_REQUEST)
-        
-        # Validate file size (max 5MB)
-        max_size = 5 * 1024 * 1024 #5MB
-        if signature_image.size > max_size:
-            return Response({"detail": "Image file size exceeds 5MB limit."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            validate_image(signature_image)
+        except DjangoValidationError as exc:
+            return Response({"detail": exc.messages[0]}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Basic date validation & duration derivation
-        if contract.start_date and contract.end_date and contract.start_date >= contract.end_date:
-            return Response({"detail": "start_date must be before end_date."}, status=status.HTTP_400_BAD_REQUEST)
-        
-        # Derive stay_duration_months if not provided
-        if not contract.stay_duration_months and contract.start_date and contract.end_date:
-            month_diff = (contract.end_date.year - contract.start_date.year) * 12 + (contract.end_date.month - contract.start_date.month)
-            if month_diff <= 0:
-                month_diff = 1
-            contract.stay_duration_months = month_diff
-            contract.save(update_fields=["stay_duration_months"])
+        if not contract.start_date or not contract.end_date or contract.end_date <= contract.start_date:
+            return Response({"detail": "Choose a start date and a later end date."}, status=status.HTTP_400_BAD_REQUEST)
+
+        contract.stay_duration_months = Contract.duration_from_dates(contract.start_date, contract.end_date)
 
         try:
             # Save signature image
             contract.signature_image = signature_image
             contract.signed_at = timezone.now()
             contract.signed_by_applicant = True
-            contract.save(update_fields=["signature_image", "signed_at", "signed_by_applicant"])
+            contract.save(update_fields=["signature_image", "signed_at", "signed_by_applicant", "stay_duration_months"])
 
-            # Generate HTML from template
-            html_string = render_contract_html(contract, show_landlord_signature=True)
-
-
-            # Generate and attach PDF/HTML
-            html_to_pdf_and_attach(contract, html_string=html_string, sanitize=False) # sanitized during rendering
+            html_to_pdf_and_attach(contract)
 
             # Mark contract immutable (assignment is manual in MVP)
             contract.immutable = True
-            contract.save(update_fields=["immutable"])
+            contract.payment_deadline = contract.get_payment_deadline(timezone.now())
+            contract.rent_total = contract.checkout_amount
+            contract.save(update_fields=["immutable", "payment_deadline", "rent_total"])
+
+            # Keep stored available_bedspaces in sync with Contract.finalize()
+            app_obj.block.decrement_bedspace()
 
             # update application status to ACCEPTED
             app_obj.status = STATUS_ACCEPTED
@@ -512,13 +688,15 @@ class ContractFinalizeView(generics.GenericAPIView):
             contract.refresh_from_db()
 
         except DjangoValidationError as ve:
+            transaction.set_rollback(True)
             return Response({"detail": str(ve)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as exc:
             import traceback
             import logging
             logger = logging.getLogger(__name__)
+            transaction.set_rollback(True)
             logger.error(f"Contract finalization error: {traceback.format_exc()}")
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "Could not finalize the contract."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         
         return Response(ContractSerializer(contract).data, status=status.HTTP_200_OK)
     
@@ -532,6 +710,8 @@ class ContractPaymentView(generics.GenericAPIView):
     queryset = Contract.objects.all()
 
     def post(self, request, pk, *args, **kwargs):
+        if not payment_gateway.test_mode:
+            return Response({"detail": "Use payment checkout to pay for this contract."}, status=403)
         contract = get_object_or_404(Contract, pk=pk)
         user = request.user
 
@@ -539,7 +719,29 @@ class ContractPaymentView(generics.GenericAPIView):
             return Response({"detail": "Only applicant can record payment."}, status=status.HTTP_403_FORBIDDEN)
         
         try:
-            contract.mark_payment(by_user=user)
+            with transaction.atomic():
+                lock_payment_payer(user.pk)
+                contract = Contract.objects.select_for_update().get(pk=contract.pk)
+                if contract.payment_made:
+                    raise DjangoValidationError("Payment already recorded.")
+                amount = contract.checkout_amount
+                payment = Payment.objects.create(
+                    payer=user,
+                    contract=contract,
+                    hostel_block=contract.application.block,
+                    landlord=contract.application.block.landlord,
+                    amount=amount,
+                    payment_method='bank_transfer',
+                    payment_period_start=contract.start_date,
+                    payment_period_end=contract.end_date,
+                )
+                payment.mark_success(gateway_reference=f"SIM-{payment.reference}")
+                if contract.rent_total is None:
+                    contract.rent_total = amount
+                    contract.save(update_fields=['rent_total'])
+                contract.payments.filter(status__in=['pending', 'processing']).update(
+                    status='cancelled', updated_at=timezone.now(),
+                )
         except DjangoValidationError as ve:
             return Response({"detail": str(ve)}, status=status.HTTP_400_BAD_REQUEST)
         
@@ -616,6 +818,7 @@ class PaymentInitiateView(APIView):
     """
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
         serializer = PaymentInitiateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -624,7 +827,8 @@ class PaymentInitiateView(APIView):
         payment_method = serializer.validated_data['payment_method']
         phone_number = serializer.validated_data.get('phone_number')
 
-        contract = get_object_or_404(Contract, pk=contract_id)
+        lock_payment_payer(request.user.pk)
+        contract = get_object_or_404(Contract.objects.select_for_update(), pk=contract_id)
 
         # Verify user is the applicant
         if contract.application.applicant != request.user:
@@ -632,49 +836,68 @@ class PaymentInitiateView(APIView):
                 {"detail": "You can only pay for your own contracts."},
                 status=status.HTTP_403_FORBIDDEN
             )
-        # Check for existing pending payment
-        existing_pending = Payment.objects.filter(
-            contract=contract,
-            status='pending'
-        ).first()
+        renewal_id = serializer.validated_data.get('renewal_id')
+        renewal = None
+        if renewal_id:
+            renewal = get_object_or_404(contract.renewals.select_for_update(), pk=renewal_id)
+            if not payment_gateway.test_mode:
+                raise serializers.ValidationError({'detail': 'Renewal checkout requires simulated payments.'})
+            if renewal.status != 'signed' or renewal.paid_at or renewal.amount is None:
+                raise serializers.ValidationError({'detail': 'This renewal is not awaiting payment.'})
+            amount = renewal.amount
+        else:
+            if not contract.immutable or contract.payment_made or contract.application.status != STATUS_ACCEPTED:
+                raise serializers.ValidationError({'detail': 'This contract is not awaiting payment.'})
+            if contract.payment_deadline and timezone.now() >= contract.payment_deadline:
+                raise serializers.ValidationError({'detail': 'The payment deadline has passed.'})
+            amount = contract.checkout_amount
 
-        if existing_pending:
-            if existing_pending.created_at > timezone.now() - timedelta(minutes=30):
-                gateway_result = payment_gateway.initiate_payment(existing_pending)
+        if amount <= 0:
+            raise serializers.ValidationError({'detail': 'The checkout amount must be greater than zero.'})
+
+        existing = Payment.objects.filter(contract=contract, renewal=renewal, status__in=['pending', 'processing']).first()
+        if existing and payment_gateway.test_mode and existing.amount != amount:
+            existing.status = 'cancelled'
+            existing.save(update_fields=['status', 'updated_at'])
+            existing = None
+        if existing:
+            if existing.status == 'processing' or existing.created_at > timezone.now() - timedelta(minutes=30):
+                payment_url = (
+                    payment_gateway.simulation_url(existing)
+                    if payment_gateway.test_mode else (existing.gateway_response or {}).get('payment_url')
+                )
+                if not payment_url and existing.status == 'pending' and not existing.gateway_reference:
+                    payment_url = payment_gateway.initiate_payment(existing).get('payment_url')
                 return Response({
                     "detail": "Existing payment session reused.",
-                    "payment": PaymentSerializer(existing_pending).data,
-                    "payment_url": gateway_result.get('payment_url'),
+                    "payment": PaymentSerializer(existing).data,
+                    "payment_url": payment_url,
                 })
-            else:
-                # Cancel old pending payment
-                existing_pending.status = 'cancelled'
-                existing_pending.save(update_fields=['status', 'updated_at'])
+            existing.status = 'cancelled'
+            existing.save(update_fields=['status', 'updated_at'])
 
         payment = Payment.objects.create(
             payer=request.user,
             contract=contract,
             hostel_block=contract.application.block,
             landlord=contract.application.block.landlord,
-            amount=contract.application.block.bedspace_price,
+            amount=amount,
             payment_method=payment_method,
             phone_number=phone_number,
-            payment_period_start=contract.start_date,
-            payment_period_end=contract.end_date,
+            renewal=renewal,
+            payment_period_start=renewal.start_date if renewal else contract.start_date,
+            payment_period_end=renewal.end_date if renewal else contract.end_date,
         )
 
         gateway_result = payment_gateway.initiate_payment(payment)
         if gateway_result['success']:
+            if not renewal and contract.rent_total is None:
+                contract.rent_total = amount
+                contract.save(update_fields=['rent_total'])
             payment.gateway_reference = gateway_result.get('gateway_reference')
-            payment_status = 'processing'
-            payment.save(update_fields=['gateway_reference', 'status', 'updated_at'])
-
-            # In test mode, mark payment successful immediately.
-            if payment_gateway.test_mode:
-                payment.mark_success(
-                    gateway_reference=gateway_result.get('gateway_reference', f"TEST-{payment.reference}"),
-                    gateway_response={'test_mode': True, 'message': 'Auto-marked success on initiate'}
-                )
+            payment.status = 'processing'
+            payment.gateway_response = {'payment_url': gateway_result.get('payment_url')}
+            payment.save(update_fields=['gateway_reference', 'gateway_response', 'status', 'updated_at'])
 
             return Response({
                 "detail": "Payment initiated successfully.",
@@ -690,10 +913,19 @@ class PaymentInitiateView(APIView):
                 "detail": gateway_result.get('message', 'Failed to initiate payment.'),
             }, status=status.HTTP_400_BAD_REQUEST)
         
+def settlement_matches(payment, amount, currency):
+    try:
+        paid_amount = Decimal(str(amount))
+    except (InvalidOperation, ValueError):
+        return False
+    return paid_amount.is_finite() and paid_amount == payment.amount and currency == payment.currency
+
+
 class PaymentWebhookView(APIView):
     
     permission_classes = [AllowAny]
 
+    @transaction.atomic
     def post(self,request, *args, **kwargs):
         signature = request.headers.get('X-Webhook-Signature', '')
 
@@ -709,35 +941,53 @@ class PaymentWebhookView(APIView):
                 payload = request.POST.dict()
             else:
                 payload = json.loads(raw_body) if isinstance(raw_body, bytes) else request.data
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             return Response({"detail": "Invalid JSON payload"}, status=status.HTTP_400_BAD_REQUEST)
         
-        reference = payload.get('reference') or payload.get('data', {}).get('reference')
-        gateway_status = payload.get('status') or payload.get('data', {}).get('status')
-        gateway_reference = payload.get('gateway_reference') or payload.get('data', {}).get('id')
+        if not isinstance(payload, dict):
+            return Response({'detail': 'Invalid webhook payload.'}, status=400)
+        data = payload.get('data')
+        data = data if isinstance(data, dict) else {}
+        reference = payload.get('reference') or data.get('reference')
+        gateway_status = payload.get('status') or data.get('status')
+        gateway_reference = payload.get('gateway_reference') or data.get('id')
 
-        if not reference:
-            logger.error(f"Webhook missing reference: {payload}")
-            return Response({"detail": "Missing reference"}, status=status.HTTP_400_BAD_REQUEST)
-        
+        if not isinstance(reference, str) or not reference or len(reference) > 100:
+            return Response({'detail': 'Invalid payment reference.'}, status=400)
+
         try:
-            payment = Payment.objects.get(reference=reference)
+            contract_id, payer_id = Payment.objects.values_list('contract_id', 'payer_id').get(reference=reference)
+            lock_payment_payer(payer_id)
+            contract = Contract.objects.select_for_update().get(pk=contract_id)
+            payment = Payment.objects.select_for_update().get(reference=reference)
         except Payment.DoesNotExist:
             logger.error(f"Payment not found for reference: {reference}")
             return Response({"detail": "Payment not found"}, status=status.HTTP_404_NOT_FOUND)
 
+        if contract.application.status == STATUS_EXPIRED:
+            return Response({'detail': 'The payment deadline has passed.'}, status=status.HTTP_409_CONFLICT)
+
         # update payment based on status
         logger.info(f"Webhook received payment {reference}: status={gateway_status}")
 
+        if payment.status in ('success', 'cancelled'):
+            return Response({'detail': 'Already processed'})
+
         if gateway_status in ['success', 'successful', 'completed']:
+            if not settlement_matches(payment, payload.get('amount', data.get('amount')),
+                                      payload.get('currency', data.get('currency'))):
+                return Response({'detail': 'Payment amount or currency did not match.'}, status=409)
             # Idempotency: avoid re-marking if already successful
-            if payment.status == 'success' or (payment.contract and payment.contract.payment_made):
+            if payment.status == 'success' or (not payment.renewal_id and payment.contract.payment_made):
                 logger.info(f"Payment {reference} already processed; skipping re-mark.")
                 return Response({"detail": "Already processed"}, status=status.HTTP_200_OK)
-            payment.mark_success(
-                gateway_reference=gateway_reference,
-                gateway_response=payload
-            )
+            try:
+                payment.mark_success(
+                    gateway_reference=gateway_reference,
+                    gateway_response=payload
+                )
+            except DjangoValidationError as exc:
+                return Response({'detail': exc.messages[0]}, status=status.HTTP_409_CONFLICT)
             logger.info(f"Payment {reference} marked as successful")
 
         elif gateway_status in ['failed', 'failure', 'declined']:
@@ -771,22 +1021,22 @@ class PaymentVerifyView(APIView):
             gateway_result = payment_gateway.verify_payment(reference)
 
             if gateway_result.get('success') and gateway_result.get('status') == 'success':
-                payment.mark_success(
-                    gateway_reference=gateway_result.get('gateway_reference'),
-                    gateway_response=gateway_result
-                )
+                if gateway_result.get('reference') != payment.reference or not settlement_matches(
+                    payment, gateway_result.get('amount'), gateway_result.get('currency'),
+                ):
+                    return Response({'detail': 'Payment verification did not match this checkout.'}, status=409)
+                try:
+                    payment.mark_success(
+                        gateway_reference=gateway_result.get('gateway_reference'),
+                        gateway_response=gateway_result
+                    )
+                except DjangoValidationError as exc:
+                    return Response({'detail': exc.messages[0]}, status=status.HTTP_409_CONFLICT)
             elif gateway_result.get('status') in ['failed', 'declined']:
                 payment.mark_failed(
                     message=gateway_result.get('message'),
                     gateway_response=gateway_result
                 )
-            # In test mode, auto-mark as success if gateway says it's processing
-            elif payment_gateway.test_mode and gateway_result.get('status') == 'processing':
-                payment.mark_success(
-                    gateway_reference=gateway_result.get('gateway_reference', f"TEST-{payment.reference}"),
-                    gateway_response={'test_mode': True, 'message': 'Auto-marked success in test mode'}
-                )
-
         return Response(PaymentSerializer(payment).data)
     
 class PaymentSimulateView(APIView):
@@ -795,15 +1045,29 @@ class PaymentSimulateView(APIView):
     """
     permission_classes = [AllowAny]
 
+    def get_checkout(self, request, reference):
+        payment = get_object_or_404(Payment, reference=reference)
+        if request.user.pk != payment.payer_id and not payment_gateway.permits_simulation(
+            payment, request.query_params.get('checkout'),
+        ):
+            from django.http import Http404
+            raise Http404
+        return payment
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response['Cache-Control'] = 'private, no-store'
+        response['Referrer-Policy'] = 'no-referrer'
+        return response
+
     def get(self, request, reference, *args, **kwargs):
         # Allow in debug or test mode (no credentials/gateway configured)
-        from django.conf import settings as dj_settings
-        allow_sim = getattr(dj_settings, 'DEBUG', False) or not getattr(dj_settings, 'PAYMENT_GATEWAY_API_KEY', '')
-        if not allow_sim:
+        if not payment_gateway.test_mode:
             return Response({"detail": "Not Available"}, status=status.HTTP_404_NOT_FOUND)
         
-        payment =  get_object_or_404(Payment, reference=reference)
+        payment = self.get_checkout(request, reference)
 
+        from django.utils.html import escape
         html = f"""
         <html>
         <head>
@@ -820,15 +1084,12 @@ class PaymentSimulateView(APIView):
         <body>
             <div class="card">
                 <h1>Test Payment Gateway</h1>
-                <p><strong>Reference:</strong> {payment.reference}</p>
-                <p><strong>Amount:</strong> {payment.amount} {payment.currency}</p>
-                <p><strong>Hostel:</strong> {payment.hostel_block.name}</p>
-                <form method="post" action="/api/payments/webhook/">
-                    <input type="hidden" name="reference" value="{payment.reference}">
-                    <input type="hidden" name="gateway_reference" value="SIMULATED-{payment.reference}">
-                    <!-- Buttons send their value as 'status' when clicked -->
-                    <button type="submit" name="status" value="success" class="btn btn-success">Simulate Successful Payment</button>
-                    <button type="submit" name="status" value="failed" class="btn btn-danger">Simulate Failed Payment</button>
+                <p><strong>Reference:</strong> {escape(payment.reference)}</p>
+                <p><strong>Amount:</strong> {payment.amount} {escape(payment.currency)}</p>
+                <p><strong>Hostel:</strong> {escape(payment.hostel_block.name)}</p>
+                <form method="post">
+                    <button type="submit" name="action" value="success" class="btn btn-success">Simulate Successful Payment</button>
+                    <button type="submit" name="action" value="failed" class="btn btn-danger">Simulate Failed Payment</button>
                 </form>
             </div>
         </body>
@@ -837,20 +1098,43 @@ class PaymentSimulateView(APIView):
         from django.http import HttpResponse
         return HttpResponse(html)
     
+    @staticmethod
+    def checkout_result(request, reference, detail):
+        if request.content_type == 'application/x-www-form-urlencoded' and request.query_params.get('checkout'):
+            from django.http import HttpResponseRedirect
+            from urllib.parse import quote
+
+            url = f"{settings.FRONTEND_URL.rstrip('/')}/payment/complete/{quote(reference, safe='')}/"
+            response = HttpResponseRedirect(url)
+            response.status_code = 303
+            return response
+        return Response({'detail': detail})
+
+    @transaction.atomic
     def post(self, request, reference, *args, **kwargs):
-        from django.conf import settings as dj_settings
-        allow_sim = getattr(dj_settings, 'DEBUG', False) or not getattr(dj_settings, 'PAYMENT_GATEWAY_API_KEY', '')
-        if not allow_sim:
+        if not payment_gateway.test_mode:
             return Response({"detail": "Not Available"}, status=status.HTTP_404_NOT_FOUND)
         
-        payment = get_object_or_404(Payment, reference=reference)
+        payment = self.get_checkout(request, reference)
+        lock_payment_payer(payment.payer_id)
+        Contract.objects.select_for_update().get(pk=payment.contract_id)
+        payment.refresh_from_db(from_queryset=Payment.objects.select_for_update())
         action = request.data.get('action') or request.POST.get('action')
+        if action not in ('success', 'fail', 'failed'):
+            return Response({'detail': 'Choose a payment outcome.'}, status=400)
+        if payment.status not in ('pending', 'processing'):
+            return self.checkout_result(request, reference, 'Payment already processed.')
         if action == 'success':
-            payment.mark_success(gateway_reference=f"SIM-{reference}")
-            return Response({"detail": "Payment marked as successful."})
+            try:
+                if payment.amount != (payment.renewal.amount if payment.renewal_id else payment.contract.checkout_amount):
+                    return Response({'detail': 'The checkout amount changed. Start a new payment.'}, status=409)
+                payment.mark_success(gateway_reference=f"SIM-{reference}")
+            except DjangoValidationError as exc:
+                return Response({'detail': exc.messages[0]}, status=status.HTTP_409_CONFLICT)
+            return self.checkout_result(request, reference, 'Payment marked as successful.')
         else:
             payment.mark_failed(message="Simulated failure.")
-            return Response({"detail": "Payment marked as failed."})
+            return self.checkout_result(request, reference, 'Payment marked as failed.')
         
 
 class TenantPaymentHistoryView(generics.ListAPIView):
@@ -858,10 +1142,10 @@ class TenantPaymentHistoryView(generics.ListAPIView):
     List payment history for authenticated tenant user.
     """
     permission_classes = [IsAuthenticated]
-    serializer_class = PaymentHistorySerializer
+    serializer_class = TenantPaymentHistorySerializer
 
     def get_queryset(self):
-        return Payment.objects.filter(payer=self.request.user).order_by("-created_at")
+        return Payment.objects.filter(payer=self.request.user).select_related("hostel_block").order_by("-created_at")
     
 class LandlordPaymentHistoryView(generics.ListAPIView):
     """
@@ -974,4 +1258,100 @@ class FinancialReportView(APIView):
             ],
             'recent_payments': recent_payments
         })
-    
+
+
+class RentDueReportView(APIView):
+    """Summarize initial and renewal rent charges and their recorded settlements."""
+    permission_classes = [IsLandlordUser]
+
+    def get(self, request, *args, **kwargs):
+        block_id = request.query_params.get('block_id')
+        contracts = Contract.objects.filter(
+            application__block__landlord=request.user,
+            application__status__in=[STATUS_ACCEPTED, STATUS_PAID, STATUS_MOVED_OUT, STATUS_EXPIRED],
+            immutable=True,
+        ).select_related(
+            'application__applicant', 'application__block',
+        ).annotate(
+            received=Sum('payments__amount', filter=Q(payments__status='success', payments__renewal__isnull=True), default=0),
+        ).prefetch_related(
+            'renewals',
+            Prefetch(
+                'payments',
+                queryset=Payment.objects.filter(status='success').only(
+                    'contract_id', 'renewal_id', 'reference',
+                ).order_by('paid_at', 'pk'),
+                to_attr='rent_settlements',
+            ),
+        ).order_by('payment_deadline', 'pk')
+        if block_id:
+            contracts = contracts.filter(application__block_id=block_id)
+
+        report = []
+        now = timezone.now()
+        for contract in contracts:
+            application = contract.application
+            block = application.block
+            tenant = application.applicant
+            received = contract.received
+            amount_due = contract.checkout_amount
+            if contract.payment_made and contract.rent_total is None and received:
+                # Keep the settled charge for checkouts completed before full-stay pricing.
+                amount_due = received
+
+            references = {}
+            for payment in contract.rent_settlements:
+                references.setdefault(payment.renewal_id, []).append(payment.reference)
+
+            due_date = contract.payment_deadline
+            outstanding = 0
+            if contract.payment_made:
+                rent_status = 'paid'
+            elif application.status == STATUS_EXPIRED:
+                rent_status = 'expired'
+            else:
+                outstanding = max(amount_due - received, 0)
+                rent_status = 'overdue' if due_date and now >= due_date and outstanding else 'due'
+
+            report.append({
+                'application_id': application.pk,
+                'contract_id': contract.pk,
+                'tenant_id': tenant.pk,
+                'tenant_name': tenant.name,
+                'tenant_email': tenant.email,
+                'hostel_block_id': block.pk,
+                'hostel_block_name': block.name,
+                'amount_due': amount_due,
+                'due_date': due_date,
+                'amount_received': received,
+                'payment_references': references.get(None, []),
+                'outstanding_balance': outstanding,
+                'is_overdue': rent_status == 'overdue',
+                'rent_status': rent_status,
+                'status': application.status,
+                'start_date': contract.start_date,
+                'end_date': contract.end_date,
+            })
+
+            initial = report[-1]
+            for renewal in contract.renewals.all():
+                if renewal.status != 'signed':
+                    continue
+                overdue = not renewal.paid_at and renewal.start_date < timezone.localdate(now)
+                report.append({
+                    **initial, 'renewal_id': renewal.pk, 'start_date': renewal.start_date,
+                    'end_date': renewal.end_date, 'due_date': renewal.start_date,
+                    'amount_due': renewal.amount, 'amount_received': renewal.amount if renewal.paid_at else 0,
+                    'payment_references': references.get(renewal.pk, []),
+                    'outstanding_balance': 0 if renewal.paid_at else renewal.amount,
+                    'is_overdue': overdue, 'rent_status': 'paid' if renewal.paid_at else 'overdue' if overdue else 'due',
+                })
+
+        report.sort(key=lambda row: ('overdue', 'due', 'paid', 'expired').index(row['rent_status']))
+        return Response({
+            'count': len(report),
+            'overdue_count': sum(row['is_overdue'] for row in report),
+            'total_outstanding': sum(row['outstanding_balance'] for row in report),
+            'currency': 'ZMW',
+            'tenants': report,
+        }, headers={'Cache-Control': 'private, no-store'})

@@ -1,11 +1,18 @@
+"""
+Domain models for user accounts, authentication codes, hostel blocks, and wishlists.
+"""
+
 from django.db import models
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from .validators import *
 from django.db import transaction
 from django.conf import settings
 from django.utils import timezone
 import secrets
+from django.utils.crypto import constant_time_compare, salted_hmac
+import uuid
 from datetime import timedelta
 import re
 
@@ -21,13 +28,16 @@ POLICY_CHOICES = [
 ]
 
 def validate_nrc(value):
+    """Validate Zambian National Registration Card (NRC) numbers (xxxxxx/xx/x or xx)."""
     pattern = r'^\d{6}/\d{2}/\d{1,2}$'
     if not re.match(pattern, value):
         raise ValidationError("NRC must be in the format xxxxxx/xx/xx")
 
-# Custom manager for User model to handle user creation
 class CustomUserManager(BaseUserManager):
+    """Manager for the email-authenticated custom User model."""
+
     def create_user(self, email, password=None, **extra_fields):
+        """Create and save a regular user authenticated by normalized email."""
         # Ensure email is provided
         if not email:
             raise ValueError('The Email field must be set')
@@ -39,6 +49,7 @@ class CustomUserManager(BaseUserManager):
         return user
     
     def create_superuser(self, email, password=None, **extra_fields):
+        """Create and save a superuser with SuperAdmin (Landlord) role defaults."""
         extra_fields.setdefault('is_staff', True)
         extra_fields.setdefault('is_superuser', True)
         extra_fields.setdefault('role', 'SuperAdmin')
@@ -50,8 +61,11 @@ class CustomUserManager(BaseUserManager):
         
         return self.create_user(email, password, **extra_fields)
 
-# Custom User model extending AbstractBaseUser
 class User(AbstractBaseUser, PermissionsMixin):
+    """
+    Custom user account supporting both Tenant ('student') and Landlord ('SuperAdmin') roles.
+    Uses email as the unique login identifier and stores profile, academic, and payout fields.
+    """
     # Define possible roles for users
     ROLE_CHOICES = [
         ('student', 'Tenant'),
@@ -94,6 +108,9 @@ class User(AbstractBaseUser, PermissionsMixin):
     account_holder_name = models.CharField(max_length=100, null=True, blank=True)
     
 
+    in_app_notifications = models.BooleanField(default=True)
+    email_notifications = models.BooleanField(default=True)
+
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
 
@@ -115,11 +132,13 @@ class User(AbstractBaseUser, PermissionsMixin):
         return self.is_superuser 
 
 class PasswordResetCode(models.Model):
+    """Short-lived 6-digit verification code issued for password reset flows."""
     user = models.ForeignKey("User", on_delete=models.CASCADE, related_name="password_reset_codes")
-    code = models.CharField(max_length=6, db_index=True)
+    code = models.CharField(max_length=64)
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()
     used = models.BooleanField(default=False)
+    failed_attempts = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
         ordering = ["-created_at"]
@@ -130,9 +149,15 @@ class PasswordResetCode(models.Model):
         raw = str(secrets.randbelow(10**6)).zfill(6)
         now = timezone.now()
         expires = now + timedelta(minutes=ttl_minutes)
-        obj = cls.objects.create(
-            user=user, code=raw, expires_at=expires)
-        return obj
+        reset = cls.objects.create(user=user, code=cls.code_digest(user.pk, raw), expires_at=expires)
+        return reset, raw
+
+    @staticmethod
+    def code_digest(user_id, raw):
+        return salted_hmac('onboard.password_reset_code', f'{user_id}:{raw}', algorithm='sha256').hexdigest()
+
+    def matches(self, raw):
+        return constant_time_compare(self.code, self.code_digest(self.user_id, raw))
     
     def is_valid(self):
         return (not self.used) and (self.expires_at >= timezone.now())
@@ -141,10 +166,22 @@ class PasswordResetCode(models.Model):
         self.used = True
         self.save(update_fields=["used"])
 
-# Model representing a hostel block
 class HostelBlock(models.Model):
+    """
+    Hostel property/block managed by a landlord.
+    In the current MVP, bedspace capacity and availability are tracked directly on the block
+    rather than in separate Room/Bedspace tables.
+    """
     name = models.CharField(max_length=100)
     location = models.CharField(max_length=255)
+    latitude = models.DecimalField(
+        max_digits=9, decimal_places=6, null=True, blank=True,
+        validators=[MinValueValidator(-90), MaxValueValidator(90)],
+    )
+    longitude = models.DecimalField(
+        max_digits=9, decimal_places=6, null=True, blank=True,
+        validators=[MinValueValidator(-180), MaxValueValidator(180)],
+    )
     room_count = models.PositiveIntegerField(default=0)
 
     #New: Simple bedspace tracking for MVP
@@ -161,6 +198,9 @@ class HostelBlock(models.Model):
     hostel_features = models.TextField(null=True, blank=True)
     hostel_feature_tags = models.JSONField(default=list, blank=True) # or ArrayField once we migrate to Postgres
     
+    caretaker = models.ForeignKey(
+        User, null=True, blank=True, on_delete=models.SET_NULL, related_name='managed_hostels',
+    )
     caretaker_name = models.CharField(max_length=120, blank=True, null=True)
     caretaker_phone = models.CharField(max_length=20, blank=True, null=True)
     proof_of_ownership = models.FileField(upload_to="ownership_docs/", null=True, blank=True)
@@ -168,10 +208,45 @@ class HostelBlock(models.Model):
     hostel_terms = models.TextField(null=True, blank=True) # terms and conditions (different from rules)
     rules = models.TextField(null=True, blank=True, help_text="Hostel-specific rules andrequlations set by the lanflord during onboarding")
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(latitude__isnull=True, longitude__isnull=True)
+                    | models.Q(
+                        latitude__isnull=False, longitude__isnull=False,
+                        latitude__gte=-90, latitude__lte=90,
+                        longitude__gte=-180, longitude__lte=180,
+                    )
+                ),
+                name="hostel_coordinates_valid_pair",
+            ),
+        ]
+
+    @classmethod
+    def with_bedspace_counts(cls, queryset):
+        from apply.models import STATUS_ACCEPTED, STATUS_OFFERED, STATUS_PAID
+
+        return queryset.annotate(
+            paid_count=models.Count('applications', filter=models.Q(applications__status=STATUS_PAID)),
+            signed_count=models.Count('applications', filter=models.Q(applications__status=STATUS_ACCEPTED)),
+            offer_count=models.Count('applications', filter=(
+                models.Q(applications__status=STATUS_OFFERED)
+                & (models.Q(applications__accept_deadline__isnull=True)
+                   | models.Q(applications__accept_deadline__gte=timezone.now().date()))
+            )),
+        )
+
+    @property
+    def open_bedspaces(self):
+        if not hasattr(self, 'offer_count'):
+            block = self.with_bedspace_counts(type(self).objects.filter(pk=self.pk)).get()
+            return block.open_bedspaces
+        return max(0, self.total_bedspaces - self.paid_count - self.signed_count - self.offer_count)
+
     def has_available_space(self):
-        """Check if hostel has available bedspaces"""
-        return self.available_bedspaces > 0
-    
+        return self.open_bedspaces > 0
+
     def decrement_bedspace(self):
         """Decrease available bedspace when someone accepts offer"""
         if self.available_bedspaces > 0:
@@ -223,7 +298,53 @@ class HostelBlock(models.Model):
         return f"{self.name} ({self.available_bedspaces}/{self.total_bedspaces} available)"
     
 
+class Room(models.Model):
+    block = models.ForeignKey(HostelBlock, on_delete=models.CASCADE, related_name='rooms')
+    label = models.CharField(max_length=60)
+
+    class Meta:
+        ordering = ['label', 'pk']
+        constraints = [models.UniqueConstraint(fields=['block', 'label'], name='unique_hostel_room_label')]
+
+
+class Bedspace(models.Model):
+    room = models.ForeignKey(Room, on_delete=models.CASCADE, related_name='beds')
+    label = models.CharField(max_length=60)
+
+    class Meta:
+        ordering = ['label', 'pk']
+        constraints = [models.UniqueConstraint(fields=['room', 'label'], name='unique_room_bed_label')]
+
+
+class HostelAnnouncement(models.Model):
+    block = models.ForeignKey(HostelBlock, on_delete=models.CASCADE, related_name='announcements')
+    author = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+    title = models.CharField(max_length=120)
+    message = models.CharField(max_length=1500)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class HostelReview(models.Model):
+    block = models.ForeignKey(HostelBlock, on_delete=models.CASCADE, related_name='reviews')
+    tenant = models.ForeignKey(User, on_delete=models.CASCADE, related_name='hostel_reviews')
+    rating = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(5)])
+    comment = models.CharField(max_length=1000, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at', '-pk']
+        constraints = [
+            models.UniqueConstraint(fields=['block', 'tenant'], name='unique_hostel_review_per_tenant'),
+            models.CheckConstraint(
+                condition=models.Q(rating__gte=1, rating__lte=5),
+                name='hostel_review_rating_from_one_to_five',
+            ),
+        ]
+
+
 class Wishlist(models.Model):
+    """Bookmark linking a tenant user to a saved HostelBlock."""
     user = models.ForeignKey(User, related_name='wishlist', on_delete=models.CASCADE)
     block = models.ForeignKey(HostelBlock, related_name='wishlisted_by', on_delete=models.CASCADE)
 
@@ -232,3 +353,77 @@ class Wishlist(models.Model):
 
     def __str__(self):
         return f"{self.user.email} - {self.block.name}"
+
+
+class CaretakerInvitation(models.Model):
+    """A landlord-issued invitation for a caretaker to manage a hostel block.
+
+    The landlord creates an invitation with an email and a token. The invitee
+    can accept it by signing up (if they don't have an account) or by logging
+    in (if they already have one). Acceptance assigns them as the block's
+    caretaker.
+    """
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),
+        ('accepted', 'Accepted'),
+        ('expired', 'Expired'),
+        ('cancelled', 'Cancelled'),
+    ]
+
+    hostel_block = models.ForeignKey(
+        HostelBlock, on_delete=models.CASCADE, related_name='caretaker_invitations',
+    )
+    landlord = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name='caretaker_invitations_sent',
+    )
+    email = models.EmailField()
+    token = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    expires_at = models.DateTimeField()
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['token']),
+            models.Index(fields=['email', 'status']),
+            models.Index(fields=['hostel_block', 'status']),
+        ]
+
+    def is_valid(self):
+        return self.status == 'pending' and self.expires_at >= timezone.now()
+
+    def __str__(self):
+        return f"Caretaker invitation {self.email} -> {self.hostel_block.name} ({self.status})"
+
+
+class ApplicationRecommendation(models.Model):
+    """A caretaker's recommendation (approve/reject) for an application on a block they manage.
+
+    The landlord retains final decision authority; the recommendation is advisory.
+    """
+    RECOMMENDATION_CHOICES = [
+        ('approve', 'Approve'),
+        ('reject', 'Reject'),
+    ]
+
+    application = models.ForeignKey(
+        'apply.Application', on_delete=models.CASCADE, related_name='caretaker_recommendations',
+    )
+    caretaker = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name='application_recommendations',
+    )
+    recommendation = models.CharField(max_length=20, choices=RECOMMENDATION_CHOICES)
+    reason = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ('application', 'caretaker')
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['application', 'caretaker']),
+        ]
+
+    def __str__(self):
+        return f"Recommendation {self.recommendation} by {self.caretaker.email} for app {self.application_id}"

@@ -302,14 +302,14 @@ export default function SearchView() {
                   {[1, 2, 3, 4, 5].map((star) => (
                     <Ionicons
                       key={star}
-                      name={star <= 0 ? "star" : "star-outline"}
+                      name={star <= (hostel?.rating || 0) ? "star" : "star-outline"}
                       size={16}
                       color="#FFD700"
                     />
                   ))}
                 </View>
                 <Text style={[styles.ratingText, { color: colors.textDark }]}>
-                  0.0 <Text style={[styles.reviewsLink, { color: colors.primary }]}>(0 reviews)</Text>
+                  {hostel?.rating?.toFixed(1) ?? '0.0'} <Text style={[styles.reviewsLink, { color: colors.primary }]}>({hostel?.review_count ?? 0} reviews)</Text>
                 </Text>
               </View>
             </View>

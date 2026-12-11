@@ -13,16 +13,16 @@ export default function AdminBottomNav() {
   const { colors } = useTheme();
 
   const navItems = [
-    { name: "Home", icon: "home-outline", route: "/AdminHome" },
-    { name: "Tenants", icon: "people-outline", route: "/Tenants" },
-    { name: "Rooms", icon: "bed-outline", route: "/Rooms" },
-    { name: "Maintenance", icon: "construct-outline", route: "/Maintenance" },
-    { name: "Profile", icon: "person-outline", route: "/Profile" },
+    { name: "Home", icon: "home-outline", route: "/(admin)/AdminHome" },
+    { name: "Tenants", icon: "people-outline", route: "/(admin)/Tenants" },
+    { name: "Rooms", icon: "bed-outline", route: "/(admin)/Rooms" },
+    { name: "Maintenance", icon: "construct-outline", route: "/(admin)/CaretakerMaintenance" },
+    { name: "Announcements", icon: "megaphone-outline", route: "/(admin)/Announcements" },
   ];
 
   const isActive = (tabPath) => {
     const normalizedPathname = (pathname || "").replace(/\/$/, "");
-    const normalizedTabPath = (tabPath || "").replace(/\/$/, "");
+    const normalizedTabPath = (tabPath || "").replace("/(admin)", "").replace(/\/$/, "");
     
     return (
       normalizedPathname === normalizedTabPath ||

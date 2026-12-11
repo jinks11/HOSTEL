@@ -138,7 +138,6 @@ export default function ChangePassword() {
       setNewPassword("");
       setConfirmPassword("");
     } catch (err) {
-      console.error("Error changing password:", err);
       let errorMessage = "Failed to change password. Please try again.";
       const data = err?.response?.data;
       if (data) {

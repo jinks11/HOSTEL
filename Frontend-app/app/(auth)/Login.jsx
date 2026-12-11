@@ -19,7 +19,7 @@ import {
   Alert,
   ActivityIndicator,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { MaterialIcons } from "@expo/vector-icons";
 // keep Colors for fallback/default values
 import Colors from "../../constants/Colors";
@@ -27,10 +27,13 @@ import * as SecureStore from "expo-secure-store";
 import { useTheme } from "../../contexts/ThemeContext";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import HeaderBack from "../../components/HeaderBack";
-import { loginRequest, getProfile } from "../../services/api";
+import { useAuth } from "../../contexts/AuthContext";
+import { loginRequest } from "../../services/api";
 
 export default function Login() {
   const router = useRouter();
+  const { groupId } = useLocalSearchParams();
+  const { refreshProfile } = useAuth();
   const theme = useTheme?.() || { colors: Colors };
   const colors = theme.colors || Colors;
   const insets = useSafeAreaInsets();
@@ -41,73 +44,54 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
-  // Load saved credential if present
   useEffect(() => {
     let mounted = true;
-    (async () => {
+    async function loadRememberedEmail() {
       try {
-        const stored = await SecureStore.getItemAsync("rememberedCredentials");
-        if (mounted && stored) {
-          try {
-            const parsed = JSON.parse(stored);
-            console.log("📱 Loaded remembered credentials:", { email: parsed?.email, hasPassword: !!parsed?.password });
-            if (parsed?.email) setEmail(parsed.email);
-            if (parsed?.password) setPassword(parsed.password);
-            setRememberMe(true);
-          } catch (e) {
-            console.log("⚠️ Failed to parse remembered credentials:", e);
+        let savedEmail = await SecureStore.getItemAsync("rememberedEmail");
+        const legacy = await SecureStore.getItemAsync("rememberedCredentials");
+        if (legacy !== null) {
+          await SecureStore.deleteItemAsync("rememberedCredentials");
+          if (!savedEmail) {
+            const parsedEmail = JSON.parse(legacy)?.email;
+            if (typeof parsedEmail === "string" && parsedEmail) {
+              savedEmail = parsedEmail;
+              await SecureStore.setItemAsync("rememberedEmail", savedEmail);
+            }
           }
-        } else {
-          console.log("ℹ️ No remembered credentials found");
         }
-      } catch (e) {
-        console.log("❌ Error loading remembered credentials:", e);
+        if (mounted && savedEmail) {
+          setEmail(savedEmail);
+          setRememberMe(true);
+        }
+      } catch {
+        // Secure storage is optional for email autofill.
       }
-    })();
-    return () => {
-      mounted = false;
-    };
+    }
+    loadRememberedEmail();
+    return () => { mounted = false; };
   }, []);
 
   // Handle tenant login with backend authentication
   const handleLogin = async () => {
-    console.log("🔐 LOGIN ATTEMPT");
-    console.log("Email:", email);
-    console.log("Password length:", password?.length || 0);
-    console.log("Remember me:", rememberMe);
 
     // Basic validation
     if (!email || !password) {
-      console.log("❌ Validation failed: Missing credentials");
       Alert.alert("Error: Missing Information", "Please enter both your email address and password to continue.");
       return;
     }
 
     try {
       setIsLoading(true);
-      console.log("📤 Sending login request to backend...");
-      console.log("Payload:", { email, password: "***hidden***" });
 
-      // Call the backend login API (backend expects 'username' field, but we pass email)
-      const response = await loginRequest(email, password);
-      
-      console.log("✅ Login successful!");
-      console.log("Response data:", {
-        hasAccess: !!response.access,
-        hasRefresh: !!response.refresh,
-        accessTokenLength: response.access?.length || 0,
-        refreshTokenLength: response.refresh?.length || 0,
-      });
+      await loginRequest(email, password);
 
       // Fetch user profile to get role information
-      const profileRes = await getProfile();
-      const userRole = profileRes.data?.role;
-      console.log("🎯 User role from profile:", userRole);
-      console.log("Full profile data:", profileRes.data);
+      const profile = await refreshProfile();
+      const userRole = profile?.role;
 
       // Role MUST be defined before routing
       if (userRole === undefined || userRole === null || userRole === "") {
-        console.log("❌ Role is undefined - cannot determine user type");
         Alert.alert("Error", "Unable to determine user role. Please try logging in again.");
         await SecureStore.deleteItemAsync("accessToken");
         await SecureStore.deleteItemAsync("refreshToken");
@@ -115,29 +99,26 @@ export default function Login() {
         return;
       }
 
-      // Handle remember me functionality
       try {
         if (rememberMe) {
-          const payload = JSON.stringify({ email, password });
-          await SecureStore.setItemAsync("rememberedCredentials", payload);
-          console.log("💾 Saved credentials for remember me");
+          await SecureStore.setItemAsync("rememberedEmail", email);
         } else {
-          await SecureStore.deleteItemAsync("rememberedCredentials");
-          console.log("🗑️ Removed remembered credentials");
+          await SecureStore.deleteItemAsync("rememberedEmail");
         }
-      } catch (e) {
-        console.log("⚠️ Error handling remember me:", e);
+      } catch {
+        // Secure storage is optional for email autofill.
       }
 
       // Route based on user role - only student and superAdmin are valid
       if (userRole === "SuperAdmin") {
-        console.log("🏠 Navigating to Super Admin Home...");
         router.replace("/(super_admin)/Home");
       } else if (userRole === "student") {
-        console.log("🏠 Navigating to Tenant Home...");
-        router.replace("/(tenant)/Home");
+        if (typeof groupId === "string" && /^[0-9a-f-]{36}$/i.test(groupId)) {
+          router.replace({ pathname: "/(tenant)/Groupconfirmationpage", params: { groupId } });
+        } else {
+          router.replace("/(tenant)/Home");
+        }
       } else {
-        console.log("❌ Unknown role:", userRole);
         Alert.alert("Error", `Unknown user role: ${userRole}`);
         await SecureStore.deleteItemAsync("accessToken");
         await SecureStore.deleteItemAsync("refreshToken");
@@ -145,12 +126,7 @@ export default function Login() {
         return;
       }
 
-      } catch (error) {
-      console.log("❌ LOGIN FAILED");
-      console.log("Error object:", error);
-      console.log("Error message:", error.message);
-      console.log("Error response:", error.response?.data);
-      console.log("Error status:", error.response?.status);
+    } catch (error) {
 
       let errorMessage = "Login failed. Please try again.";
       const data = error.response?.data;
@@ -174,7 +150,6 @@ export default function Login() {
         errorMessage = error.message;
       }
 
-      console.log("Displaying error:", errorMessage);
       Alert.alert("Login Failed", errorMessage);
     } finally {
       setIsLoading(false);
@@ -305,7 +280,7 @@ export default function Login() {
               >
                 {rememberMe && <MaterialIcons name="check" size={14} color="#fff" />}
               </TouchableOpacity>
-              <Text style={styles.rememberText}>Remember me</Text>
+              <Text style={styles.rememberText}>Remember my email</Text>
             </View>
             <TouchableOpacity onPress={() => router.push("/(auth)/PasswordReset")}>
               <Text style={[styles.rememberText, { color: colors.primary, fontWeight: "600" }]}>Forgot Password?</Text>

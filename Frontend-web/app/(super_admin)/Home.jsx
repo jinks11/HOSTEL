@@ -13,13 +13,21 @@ import {
   Image,
 } from "react-native";
 import { useRouter } from "expo-router";
+import { useAvailabilityRefresh } from "../../components/useForegroundRefresh";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import { useTheme } from "../../contexts/ThemeContext";
-import LandlordBottomNav from "../../components/LandlordBottomNav";
-import { getMyHostelBlocks, getLandlordApplications, getProfile, getNotificationCount } from "../lib/api";
+import ResponsiveShell from "../../components/ResponsiveShell";
+import {
+  getMyHostelBlocks,
+  getLandlordApplications,
+  getProfile,
+  getNotificationCount,
+  getLandlordDamageReports,
+} from "../../lib/api";
 import { useAuth } from "../../contexts/AuthContext";
+import { showAlert } from "../../lib/dialogs";
 
 const { width } = Dimensions.get("window");
 
@@ -36,7 +44,12 @@ export default function LandlordHome() {
 
   // Data from backend
   const [hostels, setHostels] = useState([]);
+  useAvailabilityRefresh(async (isCurrent) => {
+    const { data } = await getMyHostelBlocks();
+    if (isCurrent()) setHostels(data?.results || data || []);
+  });
   const [applications, setApplications] = useState([]);
+  const [damageReports, setDamageReports] = useState([]);
   const [profileData, setProfileData] = useState(null);
   const [notificationCount, setNotificationCount] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -47,8 +60,15 @@ export default function LandlordHome() {
     setGeneratedLink(link);
   }, [selectedHostelForLink]);
 
-  const copyLink = () => {
-    Alert.alert("Link Copied", "Registration link copied to clipboard.");
+  const copyLink = async () => {
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(generatedLink);
+      }
+      showAlert("Link Copied", "Registration link copied to clipboard.");
+    } catch {
+      showAlert("Link Ready", generatedLink);
+    }
   };
 
   const getGreeting = () => {
@@ -62,14 +82,16 @@ export default function LandlordHome() {
     setLoading(true);
     setError("");
     try {
-      const [hostelRes, appsRes, profileRes, notifRes] = await Promise.all([
+      const [hostelRes, appsRes, profileRes, notifRes, reportsRes] = await Promise.all([
         getMyHostelBlocks().catch(() => ({ data: [] })),
         getLandlordApplications().catch(() => ({ data: [] })),
         getProfile().catch(() => null),
         getNotificationCount().catch(() => ({ data: { unread_count: 0 } })),
+        getLandlordDamageReports().catch(() => ({ data: [] })),
       ]);
-      setHostels(hostelRes?.data || []);
-      setApplications(appsRes?.data || []);
+      setHostels(hostelRes?.data?.results || hostelRes?.data || []);
+      setApplications(appsRes?.data?.results || appsRes?.data || []);
+      setDamageReports(reportsRes?.data?.results || reportsRes?.data || []);
       setProfileData(profileRes?.data || null);
       setNotificationCount(notifRes?.data?.unread_count || 0);
     } catch (e) {
@@ -83,14 +105,16 @@ export default function LandlordHome() {
     loadData();
   }, [loadData]);
 
-  // Derive simple metrics from applications
+  // Derive metrics from real backend application & property statuses
   const stats = useMemo(() => {
     const total = applications.length;
-    const pending = applications.filter((a) => (a.status || "").toLowerCase() === "pending").length;
-    const approved = applications.filter((a) => (a.status || "").toLowerCase() === "approved").length;
-    const rejected = applications.filter((a) => (a.status || "").toLowerCase() === "rejected").length;
-    return { total, pending, approved, rejected };
-  }, [applications]);
+    const pending = applications.filter((a) => (a.status || "").toUpperCase() === "PENDING").length;
+    const active = applications.filter((a) =>
+      ["OFFERED", "ACCEPTED", "PAID"].includes((a.status || "").toUpperCase())
+    ).length;
+    const vacantHostels = hostels.filter((h) => (h.occupied_bedspaces || 0) === 0).length;
+    return { total, pending, active, vacantHostels };
+  }, [applications, hostels]);
 
   // Build last 6-month application counts for mini chart
   const chartData = useMemo(() => {
@@ -118,9 +142,9 @@ export default function LandlordHome() {
   const recentApplications = useMemo(() => applications.slice(0, 5), [applications]);
 
   const tenantDisplay = (app) => {
-    const name = app?.tenant_name || app?.applicant_name || app?.user?.name || app?.user?.email || "Tenant";
-    const hostel = app?.hostel_name || app?.hostel?.name || app?.hostel || "Hostel";
-    const status = (app?.status || "").replace(/_/g, ' ') || "Pending";
+    const name = app?.applicant?.name || app?.tenant_name || app?.applicant_name || app?.applicant?.email || "Tenant";
+    const hostel = app?.hostel_name || app?.block || "Hostel";
+    const status = (app?.status || "PENDING").replace(/_/g, ' ');
     const submitted = app?.created_at || app?.createdAt || "";
     return { name, hostel, status, submitted };
   };
@@ -142,7 +166,8 @@ export default function LandlordHome() {
     .toUpperCase();
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
+    <ResponsiveShell userType="super_admin">
+      <View style={[styles.container, { backgroundColor: colors.background }]}>
       {/* HEADER */}
       <View style={[styles.header, { paddingTop: insets.top + 15 }]}>
         <View>
@@ -180,10 +205,10 @@ export default function LandlordHome() {
         
         {/* STATS GRID - Expanded padding and border radius */}
         <View style={styles.grid}>
-          <StatCard label="Applications" value={String(stats.total)} icon="cash-sharp" color={colors.primary} sub="Total received" />
+          <StatCard label="Requests" value={String(stats.total)} icon="document-text-sharp" color={colors.primary} sub="Total received" />
           <StatCard label="Pending" value={String(stats.pending)} icon="time-sharp" color="#f59e0b" sub="Awaiting review" />
-          <StatCard label="Approved" value={String(stats.approved)} icon="checkmark-done-sharp" color="#10b981" sub="Accepted" />
-          <StatCard label="Hostels" value={String(hostels.length)} icon="business-sharp" color="#3b82f6" sub="Managed" />
+          <StatCard label="Offered / Active" value={String(stats.active)} icon="checkmark-done-sharp" color="#10b981" sub="Offered, Accepted & Paid" />
+          <StatCard label="Properties" value={String(hostels.length)} icon="business-sharp" color="#3b82f6" sub={`${stats.vacantHostels} vacant`} />
         </View>
 
         {/* ONBOARDING ACTION - Full Bleed Card */}
@@ -208,7 +233,7 @@ export default function LandlordHome() {
               </View>
               <TouchableOpacity 
                 style={[styles.miniActionBtn, { backgroundColor: colors.primary + "15" }]}
-                onPress={() => router.push("/RentOverview")}
+                onPress={() => router.push("/(super_admin)/Payments")}
               >
                 <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 13 }}>Detailed View</Text>
                 <Ionicons name="arrow-forward-circle" size={18} color={colors.primary} />
@@ -240,8 +265,10 @@ export default function LandlordHome() {
         {/* TENANT STATUS - Larger Rows */}
         <View style={styles.sectionContainer}>
           <View style={styles.sectionHeaderExpanded}>
-            <Text style={[styles.cardTitle, { color: colors.textDark }]}>Tenant Status</Text>
-            <TouchableOpacity><Text style={{ color: colors.primary, fontWeight: '700', fontSize: 14 }}>View All</Text></TouchableOpacity>
+            <Text style={[styles.cardTitle, { color: colors.textDark }]}>Recent Requests</Text>
+            <TouchableOpacity onPress={() => router.push("/(super_admin)/Applications")}>
+              <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 14 }}>View All</Text>
+            </TouchableOpacity>
           </View>
           {recentApplications.length === 0 && (
             <Text style={[styles.listSub, { color: colors.textMuted, paddingHorizontal: 4 }]}>No applications yet.</Text>
@@ -249,7 +276,11 @@ export default function LandlordHome() {
           {recentApplications.map((app, i) => {
             const t = tenantDisplay(app);
             return (
-              <View key={i} style={[styles.listItem, { backgroundColor: colors.card }]}>
+              <TouchableOpacity
+                key={app.id || i}
+                style={[styles.listItem, { backgroundColor: colors.card }]}
+                onPress={() => app.id && router.push(`/(super_admin)/ApplicationDetails?id=${app.id}`)}
+              >
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.listName, { color: colors.textDark }]}>{t.name}</Text>
                   <Text style={[styles.listSub, { color: colors.textMuted }]}>{t.hostel}</Text>
@@ -260,19 +291,39 @@ export default function LandlordHome() {
                     <Text style={[styles.listSub, { color: colors.textMuted }]}>{new Date(t.submitted).toDateString()}</Text>
                   ) : null}
                 </View>
-              </View>
+              </TouchableOpacity>
             );
           })}
         </View>
 
-        {/* DAMAGE REPORTS (none from backend) */}
+        {/* DAMAGE REPORTS */}
         <View style={styles.sectionContainer}>
           <TouchableOpacity style={styles.sectionHeaderExpanded} onPress={() => setDamageReportsOpen(!damageReportsOpen)}>
-            <Text style={[styles.cardTitle, { color: colors.textDark }]}>Recent Damage Reports</Text>
+            <Text style={[styles.cardTitle, { color: colors.textDark }]}>
+              Recent Damage Reports ({damageReports.length})
+            </Text>
             <Ionicons name={damageReportsOpen ? "chevron-up" : "chevron-down"} size={22} color={colors.textMuted} />
           </TouchableOpacity>
           {damageReportsOpen && (
-            <Text style={[styles.listSub, { color: colors.textMuted, paddingHorizontal: 4 }]}>No damage reports available.</Text>
+            damageReports.length === 0 ? (
+              <Text style={[styles.listSub, { color: colors.textMuted, paddingHorizontal: 4 }]}>No damage reports available.</Text>
+            ) : (
+              damageReports.slice(0, 3).map((rep) => (
+                <TouchableOpacity
+                  key={rep.id}
+                  style={[styles.reportItem, { backgroundColor: colors.card, borderLeftColor: rep.priority === "high" ? "#ef4444" : "#f59e0b" }]}
+                  onPress={() => router.push("/(super_admin)/Maintenance")}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.listName, { color: colors.textDark }]}>{rep.location || "Property Issue"}</Text>
+                    <Text style={[styles.listSub, { color: colors.textMuted }]} numberOfLines={1}>{rep.description}</Text>
+                  </View>
+                  <View style={[styles.badge, { backgroundColor: colors.primary + "15" }]}>
+                    <Text style={[styles.badgeText, { color: colors.primary }]}>{rep.status_display || rep.status}</Text>
+                  </View>
+                </TouchableOpacity>
+              ))
+            )
           )}
         </View>
       </ScrollView>
@@ -306,9 +357,8 @@ export default function LandlordHome() {
           </View>
         </View>
       </Modal>
-
-      <LandlordBottomNav />
-    </View>
+      </View>
+    </ResponsiveShell>
   );
 }
 

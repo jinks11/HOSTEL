@@ -8,7 +8,6 @@ import {
   TouchableOpacity,
   TextInput,
   Image,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator
@@ -19,7 +18,23 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import { useTheme } from "../../contexts/ThemeContext";
-import { createHostelBlock } from "../lib/api"; 
+import HostelPinField from "../../components/HostelPinField";
+import { readHostelPin } from "../../lib/hostelCoordinates";
+import { createHostelBlock, getApiError } from "../../lib/api";
+import { showAlert } from "../../lib/dialogs";
+
+const MIN_PHOTOS = 5;
+const MAX_PHOTOS = 6;
+
+async function appendUpload(form, field, asset, fallbackName) {
+  const name = asset.file?.name || asset.fileName || asset.name || fallbackName;
+  if (Platform.OS === "web") {
+    const file = asset.file || await (await fetch(asset.uri)).blob();
+    form.append(field, file, name);
+  } else {
+    form.append(field, { uri: asset.uri, name, type: asset.mimeType || "application/octet-stream" });
+  }
+}
 
 const GENDER_OPTIONS = ["Male", "Female", "Co-boarding"];
 const GENDER_MAPPING = {
@@ -48,7 +63,9 @@ export default function AddHostel() {
   
   // --- State Management ---
   const [loading, setLoading] = useState(false);
+  const [submitError, setSubmitError] = useState("");
   const [genderDropdownOpen, setGenderDropdownOpen] = useState(false);
+  const [coordinates, setCoordinates] = useState({ latitude: "", longitude: "" });
 
   // Basic Info
   const [formData, setFormData] = useState({
@@ -57,9 +74,10 @@ export default function AddHostel() {
     bedspace_price: "",
     room_count: "",
     total_bedspaces: "",
-    gender_policy: "",
+    gender_policy: "Co-boarding",
     caretaker_name: "",
     caretaker_phone: "",
+    caretaker_email: "",
     hostel_features: "",
   });
 
@@ -67,7 +85,7 @@ export default function AddHostel() {
   const [hostel_images, setHostelImages] = useState([]);
   const [hostel_features_tags, setHostelFeaturesTags] = useState([]);
   const [currentTag, setCurrentTag] = useState("");
-  const [proof_of_ownership, setProofOfOwnership] = useState([]);
+  const [ownershipDocument, setOwnershipDocument] = useState(null);
   const [rules, setRules] = useState([""]); 
   const [hostel_terms, setHostelTerms] = useState([""]); 
 
@@ -84,44 +102,54 @@ export default function AddHostel() {
   };
 
   const pickImage = async () => {
-    if (hostel_images.length >= 6) return Alert.alert("Limit Reached", "Max 6 images allowed.");
-    
-    let result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      allowsEditing: true,
-      aspect: [4, 3],
-      quality: 0.7,
-    });
+    const remaining = MAX_PHOTOS - hostel_images.length;
+    if (!remaining) {
+      showAlert("Photo limit reached", "You can add up to six photos.");
+      return;
+    }
 
-    if (!result.canceled) {
-      setHostelImages([...hostel_images, result.assets[0].uri]);
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ["images"],
+        allowsMultipleSelection: true,
+        selectionLimit: remaining,
+        quality: 0.8,
+      });
+      if (result.canceled) return;
+      if (result.assets.length > remaining) {
+        showAlert("Too many photos", `You can select ${remaining} more.`);
+        return;
+      }
+      setHostelImages((images) => [...images, ...result.assets].slice(0, MAX_PHOTOS));
+      setSubmitError("");
+    } catch {
+      showAlert("Could not open photos", "Please try again.");
     }
   };
 
   const pickDocument = async () => {
-    if (proof_of_ownership.length >= 3) return Alert.alert("Limit Reached", "Max 3 documents allowed.");
-
     try {
-      let result = await DocumentPicker.getDocumentAsync({
-        type: ["application/pdf", "image/*"],
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ["application/pdf", "image/jpeg", "image/png", "image/webp"],
         copyToCacheDirectory: true,
       });
-
-      if (!result.canceled && result.assets) {
-        setProofOfOwnership([...proof_of_ownership, result.assets[0]]);
+      if (!result.canceled) {
+        setOwnershipDocument(result.assets[0]);
+        setSubmitError("");
       }
-    } catch (err) {
-      console.log("Doc picker error", err);
+    } catch {
+      showAlert("Could not open documents", "Please try again.");
     }
   };
 
   const addTag = () => {
-    if (currentTag.trim()) {
-      if (!hostel_features_tags.includes(currentTag.trim())) {
-        setHostelFeaturesTags([...hostel_features_tags, currentTag.trim()]);
-      }
-      setCurrentTag("");
+    const tags = currentTag.split(",").map((tag) => tag.trim()).filter(Boolean);
+    if (tags.some((tag) => /\s/.test(tag))) {
+      showAlert("Check amenities", "Enter one-word amenities separated by commas.");
+      return;
     }
+    setHostelFeaturesTags((previous) => [...new Set([...previous, ...tags])]);
+    setCurrentTag("");
   };
 
   const updateListItem = (setter, list, index, text) => {
@@ -140,70 +168,64 @@ export default function AddHostel() {
   };
 
   const handleSubmit = async () => {
-    if (!formData.name || !formData.location || !formData.room_count || !formData.total_bedspaces || !formData.bedspace_price || hostel_images.length === 0) {
-      return Alert.alert("Missing Info", "Please fill in all required fields and add at least one image.");
+    const { name, location, room_count, total_bedspaces, bedspace_price, gender_policy } = formData;
+    setSubmitError("");
+    if (!name.trim() || !location.trim()) {
+      setSubmitError("Enter the hostel name and address.");
+      return;
+    }
+    if (!/^\d+$/.test(room_count.trim()) || !/^\d+$/.test(total_bedspaces.trim())) {
+      setSubmitError("Enter whole numbers for room count and total bedspaces.");
+      return;
+    }
+    if (!/^\d+(\.\d{1,2})?$/.test(bedspace_price.trim())) {
+      setSubmitError("Enter a bedspace price with up to two decimal places.");
+      return;
+    }
+    if (hostel_images.length < MIN_PHOTOS) {
+      setSubmitError(`Add at least ${MIN_PHOTOS} hostel photos before submitting.`);
+      return;
+    }
+
+    const locationPin = readHostelPin(coordinates.latitude, coordinates.longitude);
+    if (locationPin.error) {
+      setSubmitError(locationPin.error);
+      return;
     }
 
     setLoading(true);
     try {
-      // Construct FormData for multipart file upload
-      const fd = new FormData();
-
-      // Add string fields with correct database field names
-      fd.append("name", formData.name);
-      fd.append("location", formData.location);
-      fd.append("room_count", parseInt(formData.room_count, 10));
-      fd.append("total_bedspaces", parseInt(formData.total_bedspaces, 10));
-      // Available bedspaces initially equals total bedspaces for new hostels
-      fd.append("available_bedspaces", parseInt(formData.total_bedspaces, 10));
-      fd.append("bedspace_price", parseFloat(formData.bedspace_price));
-      if (formData.gender_policy) fd.append("gender_policy", GENDER_MAPPING[formData.gender_policy]);
-      if (formData.hostel_features) fd.append("hostel_features", formData.hostel_features);
-      if (formData.caretaker_name) fd.append("caretaker_name", formData.caretaker_name);
-      if (formData.caretaker_phone) fd.append("caretaker_phone", formData.caretaker_phone);
-
-      // Add array fields as JSON
-      if (hostel_features_tags.length > 0) {
-        // Backend expects key "hostel_feature_tags" (singular "feature")
-        fd.append("hostel_feature_tags", JSON.stringify(hostel_features_tags));
+      const data = new FormData();
+      const fields = { ...formData, gender_policy: GENDER_MAPPING[gender_policy], ...locationPin.pin };
+      for (const [key, value] of Object.entries(fields)) {
+        if (value.trim()) data.append(key, value.trim());
       }
-      const filteredRules = rules.filter(r => r.trim() !== "");
-      if (filteredRules.length > 0) {
-        fd.append("rules", JSON.stringify(filteredRules));
-      }
-      const filteredTerms = hostel_terms.filter(t => t.trim() !== "");
-      if (filteredTerms.length > 0) {
-        fd.append("hostel_terms", JSON.stringify(filteredTerms));
+      if (hostel_features_tags.length) data.append("hostel_feature_tags", JSON.stringify(hostel_features_tags));
+
+      for (const [key, entries] of [["rules", rules], ["hostel_terms", hostel_terms]]) {
+        const filtered = entries.map((entry) => entry.trim()).filter(Boolean);
+        if (filtered.length) data.append(key, JSON.stringify(filtered));
       }
 
-      // Add hostel images as JSON (store file paths/URIs)
-      if (hostel_images.length > 0) {
-        fd.append("hostel_images", JSON.stringify(hostel_images));
+      for (const [index, photo] of hostel_images.entries()) {
+        const extension = { "image/png": "png", "image/webp": "webp" }[photo.mimeType] || "jpg";
+        await appendUpload(data, "uploaded_images", photo, `hostel-${index + 1}.${extension}`);
+      }
+      if (ownershipDocument) {
+        await appendUpload(data, "proof_of_ownership", ownershipDocument, "ownership.pdf");
       }
 
-      // Add proof of ownership documents
-      proof_of_ownership.forEach((doc, index) => {
-        fd.append("proof_of_ownership", {
-          uri: doc.uri,
-          name: doc.name,
-          type: doc.mimeType || 'application/octet-stream',
-        });
+      await createHostelBlock(data);
+      const message = formData.caretaker_email.trim()
+        ? "Your hostel was added and the caretaker account was linked."
+        : "Your hostel was added successfully.";
+      showAlert("Hostel created", message, () => {
+        router.replace("/(super_admin)/Hostels");
       });
-
-      console.log("Submitting hostel block with FormData...");
-      const res = await createHostelBlock(fd);
-      
-      setLoading(false);
-      Alert.alert("Success", "Hostel created successfully!", [
-        { text: "OK", onPress: () => router.back() }
-      ]);
     } catch (error) {
+      setSubmitError(getApiError(error, "Could not create the hostel. Please try again."));
+    } finally {
       setLoading(false);
-      console.error("Hostel creation error:", error.response?.data || error.message);
-      Alert.alert(
-        "Error", 
-        error.response?.data?.detail || error.message || "Failed to create hostel."
-      );
     }
   };
 
@@ -217,7 +239,10 @@ export default function AddHostel() {
         </View>
         <TouchableOpacity 
           style={[styles.closeBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
-          onPress={() => router.back()}
+          onPress={() => {
+            if (router.canGoBack()) router.back();
+            else router.replace("/(super_admin)/Hostels");
+          }}
         >
           <Ionicons name="close" size={24} color={colors.textDark} />
         </TouchableOpacity>
@@ -249,6 +274,12 @@ export default function AddHostel() {
               value={formData.location}
               onChangeText={(t) => handleInputChange('location', t)}
               multiline={true}
+            />
+
+            <HostelPinField
+              latitude={coordinates.latitude}
+              longitude={coordinates.longitude}
+              onChange={setCoordinates}
             />
 
             <View style={styles.row}>
@@ -322,7 +353,7 @@ export default function AddHostel() {
           {/* 2. Visuals & Media */}
           <SectionCard title="Visuals" icon="images-outline" colors={colors}>
             <Text style={[styles.helperText, { color: colors.textMuted }]}>
-              Add up to 6 high-quality images (min of 5 images).
+              Add five or six photos. JPEG, PNG, or WebP.
             </Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.imageScroll}>
               <TouchableOpacity 
@@ -333,9 +364,9 @@ export default function AddHostel() {
                 <Text style={[styles.addMediaText, { color: colors.primary }]}>Add Photo</Text>
               </TouchableOpacity>
               
-              {hostel_images.map((uri, index) => (
+              {hostel_images.map((photo, index) => (
                 <View key={index} style={styles.imageWrapper}>
-                  <Image source={{ uri }} style={styles.imageThumbnail} />
+                  <Image accessibilityLabel={`Hostel photo ${index + 1}`} source={{ uri: photo.uri }} style={styles.imageThumbnail} />
                   <TouchableOpacity 
                     style={styles.removeImageBtn}
                     onPress={() => {
@@ -410,6 +441,19 @@ export default function AddHostel() {
                  />
                </View>
              </View>
+             <Text style={[styles.label, { color: colors.textDark, marginTop: 16 }]}>Caretaker account email (optional)</Text>
+             <TextInput
+                style={[styles.input, { backgroundColor: colors.inputBackground, borderColor: colors.border, color: colors.textDark }]}
+                accessibilityLabel="Caretaker account email"
+                keyboardType="email-address"
+                autoCapitalize="none"
+                autoCorrect={false}
+                value={formData.caretaker_email}
+                onChangeText={(value) => handleInputChange("caretaker_email", value)}
+             />
+             <Text style={{ color: colors.textMuted, marginTop: 8 }}>
+               Use the caretaker's existing HMS sign-in email to grant dashboard access when you create the hostel.
+             </Text>
           </SectionCard>
 
           {/* 4. Rules & Terms */}
@@ -464,29 +508,33 @@ export default function AddHostel() {
           {/* 5. Verification */}
           <SectionCard title="Proof of Ownership" icon="shield-checkmark-outline" colors={colors}>
              <Text style={[styles.helperText, { color: colors.textMuted }]}>
-               Upload Title Deeds or Certifications (PDF/Image). Max 3.
+               Optionally upload one title deed or certificate as a PDF or image.
              </Text>
              
-             {proof_of_ownership.map((doc, i) => (
-               <View key={i} style={[styles.docItem, { backgroundColor: colors.inputBackground, borderColor: colors.border }]}>
+             {ownershipDocument && (
+               <View style={[styles.docItem, { backgroundColor: colors.inputBackground, borderColor: colors.border }]}>
                  <Ionicons name="document-attach-outline" size={20} color={colors.textDark} />
                  <Text style={[styles.docName, { color: colors.textDark }]} numberOfLines={1}>
-                   {doc.name}
+                   {ownershipDocument.name}
                  </Text>
-                 <TouchableOpacity onPress={() => setProofOfOwnership(proof_of_ownership.filter((_, idx) => idx !== i))}>
+                 <TouchableOpacity onPress={() => setOwnershipDocument(null)}>
                    <Ionicons name="close" size={20} color="#ef4444" />
                  </TouchableOpacity>
                </View>
-             ))}
+             )}
 
              <TouchableOpacity 
                style={[styles.uploadBtn, { borderColor: colors.border }]} 
                onPress={pickDocument}
              >
                <Ionicons name="cloud-upload-outline" size={24} color={colors.textMuted} />
-               <Text style={[styles.uploadText, { color: colors.textMuted }]}>Select Document</Text>
+               <Text style={[styles.uploadText, { color: colors.textMuted }]}>{ownershipDocument ? "Change Document" : "Select Document"}</Text>
              </TouchableOpacity>
           </SectionCard>
+
+          {submitError ? (
+            <Text accessibilityRole="alert" style={[styles.helperText, { color: "#ef4444" }]}>{submitError}</Text>
+          ) : null}
 
           {/* Submit Button */}
           <TouchableOpacity 

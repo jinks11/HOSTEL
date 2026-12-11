@@ -1,12 +1,13 @@
 // app/Onboarding/Landlord/LandlordOnboardingCongrats.jsx
 import React, { useMemo, useEffect, useRef } from "react";
-import { View, Text, TouchableOpacity, StyleSheet, Animated, Image } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { View, Text, TouchableOpacity, StyleSheet, Animated, Image, Platform } from "react-native";
+import { useRouter } from "expo-router";
+import { useLandlordDraft } from "../../../contexts/LandlordDraftContext";
 import { useTheme } from "../../../contexts/ThemeContext";
 
 export default function LandlordOnboardingCongrats() {
   const router = useRouter();
-  const params = useLocalSearchParams();
+  const { params } = useLandlordDraft();
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
@@ -23,19 +24,20 @@ export default function LandlordOnboardingCongrats() {
 
   // Entrance Animation Sequence
   useEffect(() => {
+    const useNativeDriver = Platform.OS !== "web";
     Animated.sequence([
       // First: GIF appears with bounce
       Animated.parallel([
         Animated.timing(gifOpacity, { 
           toValue: 1, 
           duration: 600, 
-          useNativeDriver: true 
+          useNativeDriver 
         }),
         Animated.spring(gifScale, { 
           toValue: 1, 
           friction: 4,
           tension: 40,
-          useNativeDriver: true 
+          useNativeDriver 
         }),
       ]),
       // Then: Title fades in and slides up
@@ -43,19 +45,19 @@ export default function LandlordOnboardingCongrats() {
         Animated.timing(titleOpacity, { 
           toValue: 1, 
           duration: 500, 
-          useNativeDriver: true 
+          useNativeDriver 
         }),
         Animated.timing(titleTranslateY, { 
           toValue: 0, 
           duration: 500, 
-          useNativeDriver: true 
+          useNativeDriver 
         }),
       ]),
       // Then: Subtitle fades in
       Animated.timing(subtitleOpacity, { 
         toValue: 1, 
         duration: 500, 
-        useNativeDriver: true 
+        useNativeDriver 
       }),
       // Finally: Button pops in
       Animated.parallel([
@@ -63,18 +65,18 @@ export default function LandlordOnboardingCongrats() {
           toValue: 1, 
           friction: 5,
           tension: 50,
-          useNativeDriver: true 
+          useNativeDriver 
         }),
         Animated.timing(buttonOpacity, { 
           toValue: 1, 
           duration: 400, 
-          useNativeDriver: true 
+          useNativeDriver 
         }),
       ]),
     ]).start();
   }, [gifOpacity, gifScale, titleOpacity, titleTranslateY, subtitleOpacity, buttonScale, buttonOpacity]);
 
-  const displayName = params?.name || params?.username || "Landlord";
+  const displayName = params.name || "Landlord";
 
   return (
     <View style={styles.page}>

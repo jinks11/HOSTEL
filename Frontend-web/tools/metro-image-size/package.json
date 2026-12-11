@@ -1,0 +1,9 @@
+{
+  "name": "image-size",
+  "version": "2.3.0",
+  "main": "index.js",
+  "private": true,
+  "dependencies": {
+    "image-size-patched": "npm:image-size@^2.3.0"
+  }
+}

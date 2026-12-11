@@ -31,8 +31,6 @@ class AuthFlowTest(TestCase):
         resp = self.client.post(self.signup_url, data, format='json')
 
         # DEBUG: Print the actual response to see what's wrong 
-        print(f"Signup response status: {resp.status_code}")
-        print(f"Signup response data: {resp.data}")
 
         self.assertEqual(resp.status_code, 201)
         user = User.objects.get(email="alice@example.com")
@@ -73,10 +71,13 @@ class AuthFlowTest(TestCase):
         # Find created reset code
         pr = PasswordResetCode.objects.filter(user=u).first()
         self.assertIsNotNone(pr)
+        code = mail.outbox[-1].body.splitlines()[0].rsplit(' ', 1)[-1]
+        self.assertNotEqual(pr.code, code)
+        self.assertTrue(pr.matches(code))
         # Confirm password reset with code
         resp = self.client.post(self.pw_reset_confirm_url, {
             "email": "charlie@example.com",
-            "code": pr.code,
+            "code": code,
             "new_password": "Reset1Pass!",
             "confirm_password": "Reset1Pass!"}, format='json')
         self.assertEqual(resp.status_code, 200)
@@ -89,30 +90,28 @@ class AuthFlowTest(TestCase):
     def test_expired_or_reused_code_rejected(self):
         u = User.objects.create_user(
             email="d@example.com", password="Orig1!")
-        pr = PasswordResetCode.generate_for_user(u, ttl_minutes=0)  # immediate expiry
+        _, code = PasswordResetCode.generate_for_user(u, ttl_minutes=0)  # immediate expiry
         resp = self.client.post(self.pw_reset_confirm_url, {
             "email": "d@example.com",
-            "code": pr.code,
+            "code": code,
             "new_password": "StrongPass1!",
             "confirm_password": "StrongPass1!"}, format='json')
         
         # DEBG: Print the actual response to see what's wrong
-        print(f"Reset confirm response status: {resp.status_code}")
-        print(f"Reset confirm response data: {resp.data}")
 
         self.assertEqual(resp.status_code, 400)
         # create valid the reuse
-        pr2 = PasswordResetCode.generate_for_user(u)
+        _, code = PasswordResetCode.generate_for_user(u)
         resp = self.client.post(self.pw_reset_confirm_url, {
             "email": "d@example.com",
-            "code": pr2.code,
+            "code": code,
             "new_password": "GoodPass1!",
             "confirm_password": "GoodPass1!"}, format='json')
         self.assertEqual(resp.status_code, 200)
         # Try to reuse
         resp = self.client.post(self.pw_reset_confirm_url, {
             "email": "d@example.com",
-            "code": pr2.code,
+            "code": code,
             "new_password": "NopePass1!",
             "confirm_password": "NopePass1!"}, format='json')
         self.assertEqual(resp.status_code, 400)

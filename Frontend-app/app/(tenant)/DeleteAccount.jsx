@@ -13,6 +13,7 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
+  TextInput,
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
@@ -32,6 +33,7 @@ export default function DeleteAccount() {
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
   const [profileData, setProfileData] = useState(null);
+  const [currentPassword, setCurrentPassword] = useState("");
   const [isOccupied, setIsOccupied] = useState(false);
   const [occupancyInfo, setOccupancyInfo] = useState(null);
 
@@ -99,7 +101,7 @@ export default function DeleteAccount() {
       setDeleting(true);
 
       // Call delete account endpoint
-      await deleteAccount();
+      await deleteAccount(currentPassword);
 
       Alert.alert("Success", "Your account has been deleted successfully", [
         {
@@ -110,7 +112,6 @@ export default function DeleteAccount() {
         },
       ]);
     } catch (err) {
-      console.error("Error deleting account:", err);
 
       let errorMessage = "Failed to delete account. Please try again.";
       const data = err?.response?.data;
@@ -336,6 +337,24 @@ export default function DeleteAccount() {
           {/* Action Buttons */}
           {!isOccupied && (
             <>
+              <TextInput
+                accessibilityLabel="Current password"
+                autoComplete="current-password"
+                value={currentPassword}
+                onChangeText={setCurrentPassword}
+                secureTextEntry
+                placeholder="Current password"
+                placeholderTextColor={colors.textMuted}
+                style={{
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  borderRadius: 12,
+                  color: colors.textDark,
+                  padding: 12,
+                  marginBottom: 14,
+                }}
+              />
+
               <TouchableOpacity
                 style={[
                   styles.deleteButton,
@@ -345,7 +364,7 @@ export default function DeleteAccount() {
                   },
                 ]}
                 onPress={handleDeleteAccount}
-                disabled={deleting}
+                disabled={deleting || !currentPassword}
               >
                 {deleting ? (
                   <ActivityIndicator color="#fff" />

@@ -3,16 +3,11 @@ from rest_framework.test import APITestCase
 from rest_framework import status
 from ..models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
+from .test_image_validator import make_png_bytes
 
 class UserRegistrationTests(APITestCase):
     def test_user_signup(self):
-        url = reverse('register')
-        minimal_png = (
-        b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01'
-        b'\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00'
-        b'\x00\x00\nIDATx\xdac\xf8\x0f\x00\x01\x01\x01\x00'
-        b'\x18\xdd\x8d\xe1\x00\x00\x00\x00IEND\xaeB`\x82'
-        )
+        url = reverse('register_tenant')
         data = {
             "email": "testuser@example.com",
             "name": "Test User",
@@ -20,24 +15,25 @@ class UserRegistrationTests(APITestCase):
             "confirm_password": "testpassword",
             "role": "student",
             "university": "Test University",
-            "studentid": SimpleUploadedFile("studentid.jpg", minimal_png, content_type="image/png")
+            "studentid": SimpleUploadedFile("studentid.png", make_png_bytes(), content_type="image/png")
         }
         response = self.client.post(url, data, format='multipart')
-        print(response.data)  # Debugging line to print response data
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
         self.assertTrue(User.objects.filter(email="testuser@example.com").exists())
 
     def test_landlord_group_assignment(self):
-        url = reverse('register')
+        url = reverse('register_landlord')
         data = {
             "email": "landlord@example.com",
             "name": "Landlord User",
             "password": "landlordpassword",
             "confirm_password": "landlordpassword",
-            "role": "SuperAdmin"
+            "role": "SuperAdmin",
+            "nrc_number": "123456/78/9",
+            "phone": "0971234567",
+            "landlord_signature": SimpleUploadedFile("signature.png", make_png_bytes(), content_type="image/png"),
         }
-        response = self.client.post(url, data, format='json')
-        print(response.data)  # Debugging line to print response data
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        response = self.client.post(url, data, format='multipart')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
         user = User.objects.get(email="landlord@example.com")
         self.assertTrue(user.groups.filter(name='Landlord').exists())

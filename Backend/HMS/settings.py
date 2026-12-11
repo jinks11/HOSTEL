@@ -12,6 +12,8 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 
 from pathlib import Path
 from dotenv import load_dotenv
+from django.core.exceptions import ImproperlyConfigured
+from django.core.management.utils import get_random_secret_key
 import os
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -28,43 +30,49 @@ MAX_IMAGE_SIZE_MB = 5 * 1024 * 1024  # 5 MB
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-fyov1s6+8py9_$cj4i*i)l*)2p@@+j)(it*%xz5l9etg3tdpr$'
-
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
 
 # from the .env file
 load_dotenv(os.path.join(BASE_DIR, '.env'))
 
+DEBUG = os.getenv('DJANGO_DEBUG', 'false').lower() == 'true'
+SECRET_KEY = os.getenv('DJANGO_SECRET_KEY')
+if SECRET_KEY in (None, '', 'replace-with-a-local-development-key'):
+    if not DEBUG:
+        raise ImproperlyConfigured('DJANGO_SECRET_KEY is required when DJANGO_DEBUG is false.')
+    SECRET_KEY = get_random_secret_key()
+
 AI_API_KEY = os.getenv('AI_API_KEY')
+EXPO_PUSH_ENABLED = os.getenv('EXPO_PUSH_ENABLED', 'false').lower() == 'true'
+EXPO_PUSH_ACCESS_TOKEN = os.getenv('EXPO_PUSH_ACCESS_TOKEN', '')
+
 AI_ENABLED = os.getenv('AI_ENABLED', 'false').lower() == 'true'
 
 # Payment Gateway settings
+PAYMENT_SIMULATION_ENABLED = os.getenv('PAYMENT_SIMULATION_ENABLED', 'false').lower() == 'true'
 PAYMENT_GATEWAY_API_KEY = os.getenv('PAYMENT_GATEWAY_API_KEY', default='')
 PAYMENT_GATEWAY_SECRET = os.getenv('PAYMENT_GATEWAY_SECRET', default='')
 PAYMENT_GATEWAY_URL = os.getenv('PAYMENT_GATEWAY_URL', default='https://api.paymentgateway.com')
-WEBHOOK_SECRET = os.getenv('PAYMENT_WEBHOOK_SECRET', default='')
+PAYMENT_WEBHOOK_SECRET = os.getenv('PAYMENT_WEBHOOK_SECRET', default='')
 
-BASE_URL = os.getenv('BASE_URL', default='http://192.168.3.10:8000')
-FRONTEND_URL = os.getenv('FRONTEND_URL', default='http://localhost:3000')
+BASE_URL = os.getenv('BASE_URL', default='http://127.0.0.1:8000')
+FRONTEND_URL = os.getenv('FRONTEND_URL', default='http://localhost:8081')
 
-ALLOWED_HOSTS = [
-    "localhost",
-    "127.0.0.1",
-    # include testserver host so Django test client and interactive APIClient requests work
-    "testserver",
-    "192.168.0.190",
-    "192.168.1.165",
-    "192.168.3.10",
-    "localhost:8081",
-    "192.168.43.114",
-    "192.168.43.114:8081", 
-    "192.168.43.215",
-    "172.16.50.225",
-    "192.168.122.1",
-    "10.190.25.202" # ADD THIS
-]
+def env_list(name, default=''):
+    return [value.strip() for value in os.getenv(name, default).split(',') if value.strip()]
+
+
+ALLOWED_HOSTS = env_list('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1,[::1]' if DEBUG else '')
+CSRF_TRUSTED_ORIGINS = env_list('DJANGO_CSRF_TRUSTED_ORIGINS')
+SECURE_SSL_REDIRECT = not DEBUG
+SESSION_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_SECURE = not DEBUG
+SECURE_HSTS_SECONDS = 31536000 if not DEBUG else 0
+SECURE_REFERRER_POLICY = 'same-origin'
+
+# Enable only behind a proxy that overwrites the incoming header.
+if os.getenv('DJANGO_TRUST_PROXY_HTTPS', 'false').lower() == 'true':
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 
 # Application definition
@@ -88,22 +96,24 @@ INSTALLED_APPS = [
     'django_filters',
 ]
 
-CORS_ALLOWED_ORIGINS = [
-    "http://192.168.0.15:19000",
-    "http://192.168.0.15:19001",
-    "http://192.168.0.190:8000",
-    "http://192.168.1.165:19001",
-    "http://localhost:8081",           # ADD THIS
-    "http://127.0.0.1:8081",           # ADD THIS
-    "http://192.168.43.114:8081",      # ADD THIS (your current IP)
-    "http://192.168.43.215:8081",
-]
-
+CORS_ALLOWED_ORIGINS = env_list(
+    'DJANGO_CORS_ALLOWED_ORIGINS',
+    'http://localhost:8081,http://127.0.0.1:8081' if DEBUG else '',
+)
 
 
 AUTH_USER_MODEL = 'onboard.User'
-EMAIL_BACKEND = 'django.core.mail.backends.locmem.EmailBackend'
-DEFAULT_FROM_EMAIL = 'noreply@example.com'
+EMAIL_HOST = os.getenv('EMAIL_HOST', '')
+EMAIL_BACKEND = (
+    'django.core.mail.backends.smtp.EmailBackend'
+    if EMAIL_HOST else 'django.core.mail.backends.locmem.EmailBackend'
+)
+EMAIL_PORT = int(os.getenv('EMAIL_PORT', '587'))
+EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
+EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', 'true').lower() == 'true'
+EMAIL_TIMEOUT = 10
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'noreply@example.com')
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'rest_framework_simplejwt.authentication.JWTAuthentication',
@@ -111,6 +121,12 @@ REST_FRAMEWORK = {
     'DEFAULT_FILTER_BACKENDS':(
         'django_filters.rest_framework.DjangoFilterBackend', 'rest_framework.filters.SearchFilter', 'rest_framework.filters.OrderingFilter',
     ),
+    'NUM_PROXIES': int(os.getenv('DJANGO_PROXY_COUNT', '0')),
+    'DEFAULT_THROTTLE_RATES': {
+        'login': '20/min',
+        'password_reset_request': '5/min',
+        'password_reset_code': '30/min',
+    },
     "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.IsAuthenticated",
     )
@@ -120,6 +136,7 @@ SIMPLE_JWT = {
     "AUTH_HEADER_TYPES": ("Bearer",),
     "ROTATE_REFRESH_TOKENS": False,
     "BLACKLIST_AFTER_ROTATION": True,
+    "CHECK_REVOKE_TOKEN": True,
 }
 
 MIDDLEWARE = [
@@ -153,19 +170,35 @@ TEMPLATES = [
 WSGI_APPLICATION = 'HMS.wsgi.application'
 
 
-# Database
+# Database (PostgreSQL)
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
+
+DB_SSLMODE = os.getenv('DB_SSLMODE', 'prefer')
 
 DATABASES = {
     'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+        'ENGINE': 'django.db.backends.postgresql',
+        'NAME': os.getenv('DB_NAME', 'hms_db'),
+        'USER': os.getenv('DB_USER', 'postgres'),
+        'PASSWORD': os.getenv('DB_PASSWORD', ''),
+        'HOST': os.getenv('DB_HOST', 'localhost'),
+        'PORT': os.getenv('DB_PORT', '5432'),
+        'CONN_MAX_AGE': int(os.getenv('DB_CONN_MAX_AGE', '0')),
+        'DISABLE_SERVER_SIDE_CURSORS': os.getenv('DB_PORT') == '6543',
+        'OPTIONS': {
+            'sslmode': DB_SSLMODE,
+        },
     }
 }
 
 
 # Password validation
 # https://docs.djangoproject.com/en/5.2/ref/settings/#auth-password-validators
+
+from django.conf.global_settings import PASSWORD_HASHERS as DJANGO_PASSWORD_HASHERS
+
+BCRYPT_HASHER = 'django.contrib.auth.hashers.BCryptSHA256PasswordHasher'
+PASSWORD_HASHERS = [BCRYPT_HASHER, *(hasher for hasher in DJANGO_PASSWORD_HASHERS if hasher != BCRYPT_HASHER)]
 
 AUTH_PASSWORD_VALIDATORS = [
     {

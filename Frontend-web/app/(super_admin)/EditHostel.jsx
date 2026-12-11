@@ -13,13 +13,18 @@ import {
   Platform,
   ActivityIndicator
 } from "react-native";
+import CaretakerAccess from "../../components/CaretakerAccess";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import { useTheme } from "../../contexts/ThemeContext";
-import { getHostelBlock, updateHostelBlock } from "../lib/api"; 
+import HostelPinField from "../../components/HostelPinField";
+import { readHostelPin } from "../../lib/hostelCoordinates";
+import ResponsiveShell from "../../components/ResponsiveShell";
+import { getHostelBlock, updateHostelBlock, deleteHostelBlock } from "../../lib/api";
+import { showAlert, showConfirm } from "../../lib/dialogs";
 
 const GENDER_OPTIONS = ["Male", "Female", "Co-boarding"];
 const GENDER_MAPPING = {
@@ -55,7 +60,10 @@ export default function EditHostel() {
   // --- State Management ---
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [occupiedBedspaces, setOccupiedBedspaces] = useState(0);
   const [genderDropdownOpen, setGenderDropdownOpen] = useState(false);
+  const [coordinates, setCoordinates] = useState({ latitude: "", longitude: "" });
 
   // Basic Info
   const [formData, setFormData] = useState({
@@ -94,6 +102,10 @@ export default function EditHostel() {
         const data = res?.data;
 
         if (data) {
+          const total = Number(data.total_bedspaces || 0);
+          const avail = Number(data.available_bedspaces || 0);
+          setOccupiedBedspaces(data.occupied_bedspaces ?? Math.max(0, total - avail));
+          setCoordinates({ latitude: String(data.latitude ?? ""), longitude: String(data.longitude ?? "") });
           setFormData({
             name: data.name || "",
             location: data.location || "",
@@ -160,7 +172,7 @@ export default function EditHostel() {
     if (hostel_images.length >= 6) return Alert.alert("Limit Reached", "Max 6 images allowed.");
     
     let result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      mediaTypes: ["images"],
       allowsEditing: true,
       aspect: [4, 3],
       quality: 0.7,
@@ -214,7 +226,21 @@ export default function EditHostel() {
 
   const handleSubmit = async () => {
     if (!formData.name || !formData.location || !formData.room_count || !formData.total_bedspaces || !formData.bedspace_price) {
-      return Alert.alert("Missing Info", "Please fill in all required fields.");
+      return showAlert("Missing Info", "Please fill in all required fields.");
+    }
+
+    const totalBedsNum = parseInt(formData.total_bedspaces, 10);
+    if (Number.isNaN(totalBedsNum) || totalBedsNum < occupiedBedspaces) {
+      return showAlert(
+        "Capacity Conflict",
+        `Total bedspaces (${formData.total_bedspaces}) cannot be less than currently occupied bedspaces (${occupiedBedspaces}).`
+      );
+    }
+
+    const locationPin = readHostelPin(coordinates.latitude, coordinates.longitude);
+    if (locationPin.error) {
+      showAlert("Check map pin", locationPin.error);
+      return;
     }
 
     setSaving(true);
@@ -222,51 +248,83 @@ export default function EditHostel() {
       const blockId = parseInt(id, 10);
       
       const payload = {
-        name: formData.name,
-        location: formData.location,
+        name: formData.name.trim(),
+        location: formData.location.trim(),
+        latitude: locationPin.pin?.latitude ?? null,
+        longitude: locationPin.pin?.longitude ?? null,
         room_count: parseInt(formData.room_count, 10),
-        total_bedspaces: parseInt(formData.total_bedspaces, 10),
+        total_bedspaces: totalBedsNum,
         bedspace_price: parseFloat(formData.bedspace_price),
-        gender_policy: formData.gender_policy ? GENDER_MAPPING[formData.gender_policy] : "",
+        gender_policy: formData.gender_policy ? GENDER_MAPPING[formData.gender_policy] : "co",
         hostel_features: formData.hostel_features,
         caretaker_name: formData.caretaker_name,
         caretaker_phone: formData.caretaker_phone,
+        hostel_feature_tags: hostel_features_tags,
       };
-
-      // Add array fields if they have content
-      if (hostel_features_tags.length > 0) {
-        payload.hostel_feature_tags = hostel_features_tags;
-      }
       
       const filteredRules = rules.filter(r => r.trim() !== "");
-      if (filteredRules.length > 0) {
-        payload.rules = JSON.stringify(filteredRules);
-      }
+      payload.rules = filteredRules.length > 0 ? JSON.stringify(filteredRules) : "";
       
       const filteredTerms = hostel_terms.filter(t => t.trim() !== "");
-      if (filteredTerms.length > 0) {
-        payload.hostel_terms = JSON.stringify(filteredTerms);
-      }
+      payload.hostel_terms = filteredTerms.length > 0 ? JSON.stringify(filteredTerms) : "";
 
-      // Handle images - API likely stores as array of URLs
       if (hostel_images.length > 0) {
         payload.hostel_images = hostel_images;
       }
 
-      const res = await updateHostelBlock(blockId, payload);
+      await updateHostelBlock(blockId, payload);
       
       setSaving(false);
-      Alert.alert("Success", "Hostel updated successfully!", [
-        { text: "OK", onPress: () => router.back() }
-      ]);
+      showAlert("Success", "Property details updated successfully!", () => {
+        if (router.canGoBack()) router.back();
+        else router.replace({ pathname: "/(super_admin)/HostelDetails", params: { id } });
+      });
     } catch (error) {
       setSaving(false);
       console.error("Hostel update error:", error.response?.data || error.message);
-      Alert.alert(
-        "Error", 
-        error.response?.data?.detail || error.message || "Failed to update hostel."
-      );
+      const data = error.response?.data;
+      let errMsg = error.message || "Failed to update hostel.";
+      if (data?.detail) errMsg = data.detail;
+      else if (data && typeof data === "object") {
+        const firstKey = Object.keys(data)[0];
+        const firstVal = data[firstKey];
+        errMsg = Array.isArray(firstVal) ? `${firstKey}: ${firstVal[0]}` : String(firstVal);
+      }
+      showAlert("Update Failed", errMsg);
     }
+  };
+
+  const handleDeleteProperty = () => {
+    if (occupiedBedspaces > 0) {
+      showAlert(
+        "Cannot Delete Occupied Property",
+        `This property has ${occupiedBedspaces} occupied bedspace(s). Resolve active tenancies before deleting.`
+      );
+      return;
+    }
+
+    showConfirm(
+      "Delete Property",
+      `Are you sure you want to permanently delete "${formData.name || "this property"}"? This cannot be undone.`,
+      async () => {
+        try {
+          setDeleting(true);
+          await deleteHostelBlock(parseInt(id, 10));
+          showAlert("Deleted", "Property removed successfully.", () =>
+            router.replace("/(super_admin)/Hostels")
+          );
+        } catch (err) {
+          showAlert(
+            "Delete Blocked",
+            err?.response?.data?.detail ||
+              "Could not delete this property. Ensure there are no active tenancies."
+          );
+        } finally {
+          setDeleting(false);
+        }
+      },
+      { confirmText: "Delete", cancelText: "Cancel", destructive: true }
+    );
   };
 
   if (loading) {
@@ -292,7 +350,8 @@ export default function EditHostel() {
   }
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background, paddingTop: insets.top }]}>
+    <ResponsiveShell userType="super_admin">
+      <View style={[styles.container, { backgroundColor: colors.background, paddingTop: insets.top }]}>
       {/* Header */}
       <View style={styles.header}>
         <View>
@@ -314,6 +373,14 @@ export default function EditHostel() {
           keyboardShouldPersistTaps="handled"
         >
           
+          {/* Ownership Protection Notice */}
+          <View style={[styles.noticeCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Ionicons name="shield-checkmark-outline" size={18} color={colors.primary} />
+            <Text style={[styles.noticeText, { color: colors.textMuted }]}>
+              You can edit listing text, photos, amenities, rules, and caretaker details to fix typos. Property ownership records are protected. Currently occupied: {occupiedBedspaces} bedspace(s).
+            </Text>
+          </View>
+
           {/* 1. Basic Information */}
           <SectionCard title="Basic Information" icon="business-outline" colors={colors}>
             <Text style={[styles.label, { color: colors.textDark }]}>Hostel Name</Text>
@@ -333,6 +400,12 @@ export default function EditHostel() {
               value={formData.location}
               onChangeText={(t) => handleInputChange('location', t)}
               multiline={true}
+            />
+
+            <HostelPinField
+              latitude={coordinates.latitude}
+              longitude={coordinates.longitude}
+              onChange={setCoordinates}
             />
 
             <View style={styles.row}>
@@ -472,6 +545,7 @@ export default function EditHostel() {
                 onChangeText={(t) => handleInputChange('hostel_features', t)}
              />
 
+             <Text style={{ color: colors.textMuted, marginBottom: 8 }}>Caretaker contact details</Text>
              <View style={styles.row}>
                <View style={{ flex: 1, marginRight: 10 }}>
                  <Text style={[styles.label, { color: colors.textDark }]}>Caretaker Name</Text>
@@ -495,6 +569,8 @@ export default function EditHostel() {
                </View>
              </View>
           </SectionCard>
+
+          {id && <CaretakerAccess key={id} hostelId={id} />}
 
           {/* 4. Rules & Terms */}
           <SectionCard title="Rules & Policies" icon="document-text-outline" colors={colors}>
@@ -549,7 +625,7 @@ export default function EditHostel() {
           <TouchableOpacity 
             style={[styles.submitBtn, { backgroundColor: colors.primary }]}
             onPress={handleSubmit}
-            disabled={saving}
+            disabled={saving || deleting}
           >
             {saving ? (
               <ActivityIndicator color="#fff" />
@@ -558,9 +634,26 @@ export default function EditHostel() {
             )}
           </TouchableOpacity>
 
+          {/* Delete Property */}
+          <TouchableOpacity
+            style={[styles.deleteBtn, { borderColor: "#ef4444", backgroundColor: "#ef444412" }]}
+            onPress={handleDeleteProperty}
+            disabled={saving || deleting}
+          >
+            {deleting ? (
+              <ActivityIndicator color="#ef4444" />
+            ) : (
+              <>
+                <Ionicons name="trash-outline" size={18} color="#ef4444" />
+                <Text style={styles.deleteBtnText}>Delete Property</Text>
+              </>
+            )}
+          </TouchableOpacity>
+
         </ScrollView>
       </KeyboardAvoidingView>
-    </View>
+      </View>
+    </ResponsiveShell>
   );
 }
 
@@ -665,4 +758,25 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 4 }
   },
   submitText: { color: '#fff', fontSize: 18, fontWeight: '800' },
+  noticeCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 16,
+  },
+  noticeText: { flex: 1, fontSize: 12, lineHeight: 18 },
+  deleteBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 15,
+    borderRadius: 18,
+    borderWidth: 1.5,
+    marginBottom: 40,
+  },
+  deleteBtnText: { color: '#ef4444', fontSize: 15, fontWeight: '800' },
 });

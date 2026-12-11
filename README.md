@@ -1,263 +1,144 @@
 # Hostel Management System (HMS)
 
-Hostel Management System (HMS) is a multi-client accommodation management platform for privately owned student hostels. It provides a Django REST API, an Expo/React Native mobile application, and React/Vite web applications for landlords, administrators, and student tenants.
+Hostel Management System (HMS) is a multi-client accommodation management platform for privately owned student hostels. It provides a Django REST API (`Backend/`) and two Expo Router clients (`Frontend-app/` for mobile and `Frontend-web/` for web/cross-platform) serving landlords, caretakers, and student tenants.
 
-> **Project status:** Active prototype / MVP. This repository contains working development flows, but it is not production-ready. The specification document describes the target product; this README records the current implementation boundary.
+> **Project status:** Active prototype / MVP. This repository contains working development flows, but it is not production-ready. See [docs/architecture.md](docs/architecture.md) for the current implementation boundary and MVP simplifications.
 
-## Contents
+## Documentation
 
-- [Product scope](#product-scope)
-- [Repository structure](#repository-structure)
-- [Current implementation status](#current-implementation-status)
-- [Technology stack](#technology-stack)
-- [Prerequisites](#prerequisites)
-- [Backend setup](#backend-setup)
-- [Mobile app setup](#mobile-app-setup)
-- [Web app setup](#web-app-setup)
-- [API and development URLs](#api-and-development-urls)
-- [Configuration](#configuration)
-- [Testing and quality checks](#testing-and-quality-checks)
-- [Known limitations and unfinished work](#known-limitations-and-unfinished-work)
-- [Production readiness](#production-readiness)
-- [Contributing](#contributing)
+- [System Architecture & Workflows](docs/architecture.md)
+- [REST API Reference](docs/api-reference.md)
+- [PostgreSQL Setup](docs/database-postgresql.md)
+- [Frontend & Google Maps Guide](docs/frontend-guide.md)
 
-## Product scope
-
-HMS is intended to support the complete accommodation lifecycle:
-
-- Landlord and administrator hostel operations
-- Student registration, profiles, and authentication
-- Hostel discovery and applications
-- Block-level availability tracking
-- Contract creation, signing, download, and payment-related workflows
-- Tenant damage reporting and landlord resolution workflows
-- Payment initiation, verification, history, and financial reporting
-- Notifications and operational communication
-
-The product requirements and target business goals are defined in the supplied Hostel Management System Specification Document. The implementation is currently an MVP subset of that target scope.
-
-## Repository structure
+## Repository Structure
 
 ```text
 HMS/
-├── Backend/                 Django REST API and SQLite development database
-│   ├── HMS/                 Django project configuration and URL routing
-│   ├── onboard/             Users, registration, profiles, hostel blocks, auth
-│   ├── apply/               Applications, contracts, payments, notifications
+├── Backend/                 Django 5.2 REST API backed by PostgreSQL
+│   ├── HMS/                 Django project settings and root URL routing
+│   ├── onboard/             Users, registration, profiles, hostel blocks, wishlist, auth
+│   ├── apply/               Applications, PDF contracts, payments, notifications
 │   ├── reports/             Damage reports
 │   ├── media/               Uploaded development media
 │   ├── manage.py
-│   └── Pipfile
-├── Frontend-app/            Expo Router mobile application
-├── frontend-web/            React/Vite web client
-├── backup_all.json          Project data backup
-└── backup_all_fixed.json    Backend data backup
+│   └── requirements.txt
+├── Frontend-app/            Expo SDK 54 / Expo Router mobile application
+├── Frontend-web/            Expo SDK 54 / Expo Router + React Native Web client
+├── Documents/               Project specification PDF
+└── docs/                    Architecture, API, and frontend guides
 ```
 
 There is no single workspace-level package manager. Install backend and client dependencies in their respective directories.
 
-## Current implementation status
+## Key Implemented Features
 
-### Implemented or substantially implemented
+- **Authentication & Onboarding**: Custom email-based `User` model (`student` and `SuperAdmin` roles), JWT login/refresh/logout with token blacklisting, password change/reset codes, and multi-step tenant/landlord registration with image/signature uploads.
+- **Hostel Management & Discovery**: Hostel block CRUD, block-level bedspace availability tracking (`total_bedspaces`, `available_bedspaces`), gender-policy filtering, feature tags, caretaker details, and wishlists.
+- **Google Maps (`Frontend-web`)**: Interactive embedded Google Maps and external Open/Directions links on both tenant ([Searchview.jsx](Frontend-web/app/(tenant)/Searchview.jsx)) and landlord ([HostelDetails.jsx](Frontend-web/app/(super_admin)/HostelDetails.jsx)) hostel detail screens via [HostelMap.jsx](Frontend-web/components/HostelMap.jsx).
+- **Applications & PDF Contracts**: Block-level applications (`PENDING` → `OFFERED` → `ACCEPTED` → `PAID`), auto-generated contracts, applicant signature upload, server-side PDF rendering (`xhtml2pdf`), and contract download.
+- **Rooms, Beds & Tenancies**. Landlords and assigned caretakers can manage room layouts, assign paid tenants to beds, and record move-outs. Landlords can record agreed contract renewals while preserving the original signed PDF.
+- **Payments & Financial Reports**: Payment initiation, verification, webhook verification, local `test_mode` simulation, tenant/landlord payment histories, and monthly/yearly financial summaries.
+- **Damage Reports & Notifications**: Tenant damage report submission with images, landlord triage (`pending` → `in_progress` → `resolved`) with notes and soft-delete, and in-app notification feeds.
 
-- Custom Django user model using email authentication, with student and SuperAdmin roles.
-- Tenant and landlord registration, login, JWT access/refresh tokens, logout, password change, password reset, and current-user/profile endpoints.
-- Hostel block creation, listing, detail views, landlord-owned block views, images/metadata, location, gender policy, rules, features, caretaker details, and block-level bedspace counts.
-- Student applications to hostel blocks with review, offer, accept, cancel, expiry, rejection, and payment-related lifecycle states.
-- Contract templates and contract instances, applicant signatures, generated/downloadable signed documents, finalization, and contract payment workflow endpoints.
-- Tenant damage report submission and listing.
-- Landlord damage report listing, notes, start-fix, resolve, and deletion of resolved reports.
-- Notification list, unread-count, and mark-read endpoints in the application API.
-- Payment initiation, webhook, verification, development simulation, tenant payment history, landlord payment history, and financial report endpoints.
-- Swagger and ReDoc API documentation routes.
-- Expo mobile authentication flow, role-based navigation, onboarding, tenant flows, landlord flows, API token storage, token refresh, and file upload support.
-- Vite web client implementations with production build and lint scripts.
+## Applying to a Hostel on the Web
 
-### Partial or MVP-only implementation
+In **Search**, find a hostel by name or location and open its details. Once the selected hostel loads, use the bookmark button to save it or choose **Apply**. These actions stay hidden while details are loading or if the request fails.
 
-- **Occupancy:** availability is tracked at the hostel-block level with `total_bedspaces` and `available_bedspaces`. The specification's individual Room and Bedspace entities are not active in the current MVP.
-- **Applications:** applicants apply to a block first. A specific room/bedspace is not automatically assigned by the API; the code documents manual caretaker assignment as the current approach.
-- **Contracts:** contract workflows exist, but automatic room/bedspace assignment after finalization is disabled until Room/Bedspace models are restored.
-- **Payments:** endpoint and service flows exist, including a development simulation route, but a real payment provider must be configured and verified before production use.
-- **Notifications:** in-app notification endpoints exist, while background delivery, SMS/email delivery, and complete event-driven notification coverage are not yet production integrations.
-- **Web clients:** both Vite projects are present and may represent different stages of the web UI. Confirm the intended client with the team before deploying one as the canonical web frontend.
+Choose **Apply Alone** for an individual application. To apply with other students, choose **Apply as a Group**, create a group, and share the invitation link. Each invited student opens the link, signs in, and selects **Join group**. Once at least two students have joined (including the organizer), the organizer can select **Submit group applications**. Each member receives an individual application for landlord review. If a member is ineligible or the hostel has too few available beds for the group, the submission creates no applications.
 
-### Not yet delivered to the specification level
+## Move-outs and Contract Renewals
 
-- Individual room and bedspace CRUD, occupancy records, and reliable student-to-bedspace relationships.
-- Automated, transactional bedspace assignment and prevention of double allocation.
-- Full multi-location operational model and horizontal production scaling.
-- Verified 99.9% uptime, nightly backups, disaster recovery, and a tested recovery plan.
-- Demonstrated support for 500 concurrent users and a measured under-two-second page-load target.
-- The specification's target of at least 80% automated test coverage.
-- Production TLS, secret management, observability, deployment automation, and security review.
-- Complete real-time alerts through configured email/SMS/mobile channels.
+On the web, open **Hostels**, select a hostel, and choose **Rooms and beds**. On the **Caretaker dashboard**, assigned caretakers can choose **Manage rooms and beds** for their hostel.
 
-## Technology stack
+- **Record move-out** closes a paid tenancy, clears its bed assignment, and releases one bedspace in tenant Search and landlord Analytics. Repeating the same move-out leaves the count unchanged.
+- **Renew contract** lets the landlord record a new end date and the agreed terms for a paid, finalized contract. The renewal starts on the current term's end date. HMS saves each extension alongside the original signed contract, and the tenant can read the renewal terms under **Applications** on the web.
 
-### Backend
-
-- Python 3.13 target from `Backend/Pipfile`
-- Django 5.2
-- Django REST Framework
-- Simple JWT authentication
-- SQLite for current development
-- `django-filter`, `drf-yasg`, CORS headers, Pillow, ReportLab, Requests
-
-### Clients
-
-- React Native and Expo SDK 54 with Expo Router for mobile
-- React 19, Vite, Tailwind CSS, React Router, Lucide, and related UI libraries for web
-- Axios for API communication
+For an existing installation, run the Django migrations in the backend setup below to add renewal records to the database.
 
 ## Prerequisites
 
-Install the following before setup:
+- Python 3.13 (or compatible Python 3.x) with `venv`
+- A running PostgreSQL database. See [PostgreSQL Setup](docs/database-postgresql.md).
+- Node.js 22 or later and npm for Expo SDK 54
+- Android Studio/emulator or Expo Go for mobile testing (iOS requires macOS and Xcode)
 
-- Python 3.13 or a compatible Python version and `venv`
-- Node.js compatible with the installed Expo/Vite toolchains and npm
-- Expo CLI workflow requirements for the platform you intend to run on
-- Android Studio/emulator or a physical Android device for mobile testing (iOS requires macOS and Xcode)
+## Quick Start
 
-The backend dependencies are listed in [Backend/requirements.txt](Backend/requirements.txt). The root `Pipfile` is empty; `Backend/Pipfile` is retained as legacy metadata and is not required for the setup below.
+### 1. Backend (`Backend/`)
 
-## Backend setup
-
-From the repository root, create and activate a virtual environment before starting the backend:
+Copy `Backend/.env.example` to `Backend/.env` and set the `DB_*` values for your PostgreSQL database before running migrations.
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r Backend/requirements.txt
+python -m venv .venv
+# Linux/macOS: source .venv/bin/activate
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install --upgrade "pip>=26.2"
+python -m pip install --upgrade -r Backend/requirements.txt
 cd Backend
 python manage.py migrate
 python manage.py check
 python manage.py runserver 127.0.0.1:8000
 ```
 
-On subsequent runs, activate the existing environment before starting Django:
+Interactive API docs when running locally:
+- Swagger UI: `http://127.0.0.1:8000/swagger/`
+- ReDoc: `http://127.0.0.1:8000/redoc/`
+- Django Admin: `http://127.0.0.1:8000/admin/`
+
+### 2. Web Client (`Frontend-web/`)
+
+`Frontend-web` is an Expo Router + React Native Web application:
 
 ```bash
-source .venv/bin/activate
-cd Backend
-python manage.py check
-python manage.py runserver 127.0.0.1:8000
+cd Frontend-web
+npm ci
+npx expo start --web
 ```
 
-The API is then available at `http://127.0.0.1:8000/`.
-
-Create a local administrator for Django admin access when needed:
+Optional Google Maps Embed API v1 key (otherwise uses keyless embed fallback):
 
 ```bash
-cd Backend
-python manage.py createsuperuser
+EXPO_PUBLIC_GOOGLE_MAPS_API_KEY=your_api_key npx expo start --web
 ```
 
-The development database is `Backend/db.sqlite3`. Do not treat it as a production database or place production data in the repository.
+Include the web development server origin in `DJANGO_CORS_ALLOWED_ORIGINS` in `Backend/.env`. The development default includes `http://localhost:8081`.
 
-## Mobile app setup
-
-The Expo app reads the API base URL from `EXPO_PUBLIC_API_BASE_URL`, Expo config extras, or local development host detection. For a physical device, use the computer's LAN IP rather than `127.0.0.1`.
+### 3. Mobile Client (`Frontend-app/`)
 
 ```bash
 cd Frontend-app
-npm install
+npm ci --legacy-peer-deps
 npx expo start
 ```
 
-Useful targets:
-
-```bash
-npm run android
-npm run ios
-npm run web
-```
-
-Example API configuration for a device on the same network as the backend:
+For a physical device on your LAN, add the backend IP address to DJANGO_ALLOWED_HOSTS in Backend/.env and configure the API URL.
 
 ```bash
 EXPO_PUBLIC_API_BASE_URL=http://192.168.1.10:8000 npx expo start
 ```
 
-Replace `192.168.1.10` with the host machine's reachable LAN address. The backend must also allow the client origin in `CORS_ALLOWED_ORIGINS`.
+Set `EXPO_PUBLIC_WEB_URL` for mobile group invitations that should open the hosted web app. Without it, the app shares its native Expo link. Recipients can also paste an invitation into **Group applications**.
 
-## Web app setup
+## Configuration (`Backend/.env`)
 
-Two Vite applications are included. `frontend-web-2.0` is the newer implementation; `frontend-web` is an alternate implementation and should be treated as a separate client.
-
-Run the newer web client:
-
-```bash
-cd frontend-web-2.0
-npm install
-npm run dev
-```
-
-Run the alternate web client instead:
-
-```bash
-cd frontend-web
-npm install
-npm run dev
-```
-
-Both clients support:
-
-```bash
-npm run build
-npm run lint
-npm run preview
-```
-
-The Vite development server normally starts on `http://localhost:5173`. Check the terminal output if that port is already in use.
-
-## API and development URLs
-
-With the backend running on port 8000:
-
-| Area | URL |
-| --- | --- |
-| Django admin | `http://127.0.0.1:8000/admin/` |
-| Swagger UI | `http://127.0.0.1:8000/swagger/` |
-| ReDoc | `http://127.0.0.1:8000/redoc/` |
-| Token obtain | `POST /api/token/` |
-| Token refresh | `POST /api/token/refresh/` |
-| Current user | `GET /api/me/` |
-| Hostel blocks | `/api/api/hostel_blocks/` or the corresponding included API route |
-| Applications | `/apply/apply/`, `/apply/my-applications/` |
-| Contracts | `/apply/contracts/...` |
-| Payments | `/apply/api/payments/...` |
-| Damage reports | `/reports/api/damage-reports/...` |
-
-Some routes are included under both `/api/` and the app-specific prefixes. Swagger/ReDoc is the authoritative way to inspect the exact current route list and request schemas.
-
-All DRF endpoints default to authenticated access unless a view explicitly permits public access. Send the JWT access token as:
-
-```http
-Authorization: Bearer <access-token>
-```
-
-## Configuration
-
-Create or review `Backend/.env` locally. Never commit secrets, API keys, webhook secrets, or production credentials.
-
-Supported settings include:
+Copy `Backend/.env.example` to `Backend/.env` for local overrides. Never commit real credentials.
 
 ```dotenv
+DJANGO_DEBUG=true
+DJANGO_SECRET_KEY=replace-with-a-local-development-key
 AI_API_KEY=
 AI_ENABLED=false
+PAYMENT_SIMULATION_ENABLED=true
 PAYMENT_GATEWAY_API_KEY=
 PAYMENT_GATEWAY_SECRET=
 PAYMENT_GATEWAY_URL=https://api.paymentgateway.com
 PAYMENT_WEBHOOK_SECRET=
 BASE_URL=http://127.0.0.1:8000
-FRONTEND_URL=http://localhost:5173
+FRONTEND_URL=http://localhost:8081
 ```
 
-The current settings file contains development defaults, including `DEBUG=True`, SQLite, a local email backend, and a development secret key. Override these before any deployment. Add the web or device origin you use to the backend CORS configuration as required.
-
-## Testing and quality checks
+## Testing & Verification
 
 Backend checks:
 
@@ -267,44 +148,26 @@ python manage.py check
 python manage.py test
 ```
 
-Client checks:
+To check bed availability, group submission, and rollback when a member already has an application, run the tenant workflow suite from `Backend/`.
 
 ```bash
-cd frontend-web-2.0
-npm run lint
-npm run build
+python manage.py test apply.test_web_tenant_workflows
 ```
 
-Run the equivalent commands in `frontend-web` for the alternate web client. The Expo project currently has no dedicated test script in its `package.json`; validate it with the Expo development targets and add automated mobile tests as the project matures.
+Web bundle export check (`Frontend-web/`):
 
-## Known limitations and unfinished work
+```bash
+cd Frontend-web
+npx expo export --platform web
+```
 
-The following items should be resolved before calling HMS production-ready:
+## Known Limitations (MVP)
 
-1. Restore and migrate the Room and Bedspace domain models, serializers, permissions, routes, and tests.
-2. Replace manual caretaker assignment with atomic, transaction-safe allocation and double-booking protection.
-3. Configure and integration-test the real payment provider, webhook signature validation, idempotency, reconciliation, and refunds.
-4. Implement reliable email/SMS/push notification delivery and background jobs.
-5. Move secrets and environment-specific settings out of source control; rotate any credentials that have ever been stored in local environment files.
-6. Replace SQLite and the local email backend for production deployment.
-7. Add deployment configuration, TLS, backups, monitoring, audit logging, rate limiting, and incident recovery procedures.
-8. Expand automated tests and measure coverage against the specification's 80% target.
-9. Reconcile duplicate/legacy routes and select one canonical web client.
-10. Resolve specification inconsistencies, including the duplicate FR12/FR13 damage-report requirement and repeated QR4 quality identifier.
-
-## Production readiness
-
-This repository is suitable for local development, API exploration, and MVP demonstrations. It is not a production deployment recipe. Before deployment, complete the Django deployment checklist, set `DEBUG=False`, use a strong environment-provided `SECRET_KEY`, configure `ALLOWED_HOSTS`, enforce HTTPS and secure cookies, protect media and admin access, use a managed database, and run migrations and backups through a controlled release process.
-
-## Contributing
-
-1. Create a focused branch for the change.
-2. Keep backend and client changes scoped to the owning application.
-3. Add or update tests for behavior changes.
-4. Run Django checks/tests and the relevant web lint/build commands.
-5. Document new environment variables, endpoints, and known limitations.
-6. Open a pull request describing the user-facing behavior and validation performed.
-
-## License
-
-No license file is currently included in this repository. Add the project's approved license before distributing HMS outside the development team.
+1. **Manual tenancy management**. Landlords and caretakers assign beds to paid tenants and record departures. A paid tenancy continues to hold its bed until move-out is recorded.
+2. **Payment and email setup**. Local payment simulation requires `DJANGO_DEBUG=true`, `PAYMENT_SIMULATION_ENABLED=true`, and an unconfigured live gateway. Django uses its in-memory email backend when `EMAIL_HOST` is unset.
+3. **Client parity**. The caretaker dashboard, room assignments, and renewal history are available on the web.
+4. **Deadline worker**. From `Backend/`, run `python manage.py process_deadlines --watch` as a supervised process alongside Django. It checks every five minutes by default. Alternatively, schedule `python manage.py process_deadlines` every five minutes with your host's scheduler. It sends in-app reminders, expires overdue offers and unpaid contracts, and releases their bedspaces. Signed contracts have at least 24 hours to pay. If move-in is far enough away, the deadline is three days before move-in. An existing unpaid signed contract without a deadline receives at least 24 hours from the worker's first check. Configure email delivery separately.
+5. **Production settings**. Set DJANGO_DEBUG=false with a strong DJANGO_SECRET_KEY and explicit DJANGO_ALLOWED_HOSTS, DJANGO_CORS_ALLOWED_ORIGINS and DJANGO_CSRF_TRUSTED_ORIGINS. Keep PAYMENT_SIMULATION_ENABLED=false. Set DJANGO_TRUST_PROXY_HTTPS=true only behind a proxy that overwrites the HTTPS header. Configure DJANGO_PROXY_COUNT for the trusted proxy chain so request throttling identifies clients correctly.
+6. **Uploaded documents**. Route sensitive media through Django's authenticated media views. Configure public static hosting only for the hostel photo and profile picture folders. Keep database backups and uploaded documents outside version control.
+7. **Payment gateway**. Settlement notifications must include the HMS payment reference, amount and currency. Confirm these fields against your provider's response format before enabling live checkout.
+8. **Frontend API transport**. Set EXPO_PUBLIC_API_BASE_URL to the HTTPS API origin for release builds. The web build can omit it when the frontend and API share an HTTPS origin.

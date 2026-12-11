@@ -11,17 +11,18 @@ import {
   KeyboardAvoidingView,
   TextInput,
 } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { useRouter } from "expo-router";
+import { useRegistrationDraft } from "../../../contexts/RegistrationDraftContext";
 import * as ImagePicker from "expo-image-picker";
 import HeaderBack from "../../../components/HeaderBack";
 import ProgressBar from "../../../components/ProgressBar";
 import { MaterialIcons } from "@expo/vector-icons";
-import DateTimePicker from "@react-native-community/datetimepicker";
+import DatePickerField from "../../../components/DatePickerField";
 import { useTheme } from "../../../contexts/ThemeContext";
 
 export default function TenantOnboarding1() {
   const router = useRouter();
-  const params = useLocalSearchParams();
+  const { params, updateDraft } = useRegistrationDraft();
   const { colors } = useTheme();
 
   const [name, setName] = useState(params.name || "");
@@ -32,39 +33,15 @@ export default function TenantOnboarding1() {
   const [profileImage, setProfileImage] = useState(
     params.profile_picture || params.profileImage || null,
   );
-  const [showDatePicker, setShowDatePicker] = useState(false);
   const [showGenderDropdown, setShowGenderDropdown] = useState(false);
   const [nrcError, setNrcError] = useState("");
   const [idType, setIdType] = useState(params.idType || "nrc");
 
   const styles = useMemo(() => createStyles(colors), [colors]);
 
-  const handleDateChange = (event, selectedDate) => {
-    setShowDatePicker(false);
-    if (selectedDate) {
-      const d = selectedDate;
-      const formatted = `${String(d.getMonth() + 1).padStart(2, "0")}/${String(
-        d.getDate(),
-      ).padStart(2, "0")}/${d.getFullYear()}`;
-      setDob(formatted);
-    }
-  };
-
-  // ✅ Web-friendly date handler (from Code 1)
-  const onWebDateChange = (e) => {
-    const val = e.target.value;
-    if (val) {
-      const [year, month, day] = val.split("-");
-      handleDateChange(
-        null,
-        new Date(parseInt(year), parseInt(month) - 1, parseInt(day)),
-      );
-    }
-  };
-
   const pickImage = async () => {
     let result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      mediaTypes: ["images"],
       allowsEditing: true,
       aspect: [1, 1],
       quality: 0.5,
@@ -273,73 +250,15 @@ export default function TenantOnboarding1() {
           <View style={styles.row}>
             <View style={{ flex: 1, marginRight: 8 }}>
               <Text style={styles.fieldLabel}>Date of Birth</Text>
-
-              <View
-                style={[
-                  styles.smallInput,
-                  styles.inputWithIcon,
-                  { position: "relative", overflow: "hidden" },
-                ]}
-              >
-                {/* Visual Layer: Text and Icon */}
-                <Text
-                  style={{ color: dob ? colors.textDark : colors.textMuted }}
-                >
-                  {dob || "mm/dd/yyyy"}
-                </Text>
-                <MaterialIcons
-                  name="calendar-today"
-                  size={22}
-                  color={colors.textMuted}
-                />
-
-                {/* Interaction Layer: This covers the icon and the text completely */}
-                {Platform.OS === "web" ? (
-                  <input
-                    type="date"
-                    onChange={onWebDateChange}
-                    max={new Date().toISOString().split("T")[0]}
-                    style={{
-                      position: "absolute",
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      width: "100%",
-                      height: "100%",
-                      opacity: 0,
-                      cursor: "pointer",
-                      zIndex: 10,
-                      padding: 0,
-                      margin: 0,
-                      border: "none",
-                    }}
-                  />
-                ) : (
-                  <TouchableOpacity
-                    activeOpacity={0.7}
-                    onPress={() => setShowDatePicker(true)}
-                    style={{
-                      position: "absolute",
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      zIndex: 10,
-                    }}
-                  />
-                )}
-              </View>
-
-              {Platform.OS !== "web" && showDatePicker && (
-                <DateTimePicker
-                  value={dob ? new Date(dob) : new Date()}
-                  mode="date"
-                  display={Platform.OS === "ios" ? "spinner" : "default"}
-                  onChange={handleDateChange}
-                  maximumDate={new Date()}
-                />
-              )}
+              <DatePickerField
+                value={dob}
+                onChange={(formatted) => setDob(formatted)}
+                outputFormat="MM/DD/YYYY"
+                placeholder="mm/dd/yyyy"
+                maximumDate={new Date()}
+                accessibilityLabel="Date of Birth"
+                style={{ backgroundColor: colors.inputBackground, borderRadius: 6 }}
+              />
             </View>
 
             <View style={{ flex: 1 }}>
@@ -414,8 +333,7 @@ export default function TenantOnboarding1() {
             ]}
             onPress={() => {
               if (!isFormValid()) return;
-              const nextParams = {
-                ...params,
+              updateDraft({
                 name,
                 nrc: idType === "nrc" ? nrc : "",
                 passport: idType === "passport" ? passport : "",
@@ -423,16 +341,16 @@ export default function TenantOnboarding1() {
                 dob,
                 gender,
                 profile_picture: profileImage,
-              };
+              });
               if (params.fromReview === "true") {
                 router.replace({
                   pathname: "/Onboarding/Tenant/Tenantonboarding5",
-                  params: nextParams,
+
                 });
               } else {
                 router.push({
                   pathname: "/Onboarding/Tenant/Tenantonboarding2",
-                  params: nextParams,
+
                 });
               }
             }}

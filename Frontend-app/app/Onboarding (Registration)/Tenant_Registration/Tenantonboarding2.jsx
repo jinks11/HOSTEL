@@ -8,14 +8,15 @@ Overview:
 // app//Onboarding (Registration)/Tenant_Registration/Tenantonboarding2.jsx
 import React, { useMemo, useState } from "react";
 import { ScrollView, View, Text, TouchableOpacity, StyleSheet, KeyboardAvoidingView, Platform, TextInput } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { useRouter } from "expo-router";
+import { useRegistrationDraft } from "../../../contexts/RegistrationDraftContext";
 import HeaderBack from "../../../components/HeaderBack";
 import ProgressBar from "../../../components/ProgressBar";
 import { useTheme } from "../../../contexts/ThemeContext";
 
 export default function TenantOnboarding2() {
   const router = useRouter();
-  const params = useLocalSearchParams();
+  const { params, updateDraft } = useRegistrationDraft();
   const { colors } = useTheme();
 
   const [email, setEmail] = useState(params.email || "");
@@ -85,19 +86,18 @@ export default function TenantOnboarding2() {
             ]}
             onPress={() => {
               if (!isFormValid()) return;
-              const nextParams = {
-                ...params,
+              updateDraft({
                 email,
                 phone,
                 address: residence,
                 emergencyName,
                 emergencyCont: emergencyPhone,
-              };
+              });
               // If coming from review, go back to review; otherwise continue to next step
               if (params.fromReview === "true") {
-                router.replace({ pathname: "/Onboarding (Registration)/Tenant_Registration/Tenantonboarding5", params: nextParams });
+                router.replace({ pathname: "/Onboarding (Registration)/Tenant_Registration/Tenantonboarding5" });
               } else {
-                router.push({ pathname: "/Onboarding (Registration)/Tenant_Registration/Tenantonboarding3", params: nextParams });
+                router.push({ pathname: "/Onboarding (Registration)/Tenant_Registration/Tenantonboarding3" });
               }
             }}
             disabled={!isFormValid()}

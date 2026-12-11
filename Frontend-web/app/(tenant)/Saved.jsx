@@ -2,10 +2,11 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { View, Text, StyleSheet, FlatList, TouchableOpacity, ScrollView, Modal, TextInput, TouchableWithoutFeedback, Keyboard, ActivityIndicator, Image, RefreshControl } from "react-native";
 import { useRouter } from "expo-router";
+import { useAvailabilityRefresh } from "../../components/useForegroundRefresh";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../contexts/ThemeContext";
-import { getWishlist, removeFromWishlist } from "../lib/api";
+import { getWishlist, removeFromWishlist } from "../../lib/api";
 import BottomNav from "../../components/BottomNav";
 
 export default function Saved() {
@@ -25,6 +26,17 @@ export default function Saved() {
   const [minBeds, setMinBeds] = useState("");
 
   const availableServices = ["WiFi", "Parking", "24/7 Security", "Laundry", "Study Room"];
+
+  useAvailabilityRefresh(async (isCurrent) => {
+    const { data } = await getWishlist();
+    if (!isCurrent() || !Array.isArray(data)) return;
+    const blocks = new Map(data.map((block) => [String(block.id), block]));
+    setSavedItems((items) => items.filter((item) => blocks.has(item.id)).map((item) => {
+      const block = blocks.get(item.id);
+      const availableBeds = block.available_bedspaces ?? 0;
+      return { ...item, availableBeds, bedspaceStatus: availableBeds >= 3 ? "available" : availableBeds > 0 ? "limited" : "full" };
+    }));
+  }, !loading && savedItems.length > 0);
 
   // Fetch saved hostels from backend
   useEffect(() => {

@@ -1,5 +1,5 @@
 import React from "react";
-import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
+import { View, Text, TouchableOpacity, StyleSheet, Platform, useWindowDimensions } from "react-native";
 import { useRouter, usePathname } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -10,9 +10,12 @@ export default function BottomNav() {
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
-  
-  // Debug log to see current pathname
-  console.log("Current pathname:", pathname);
+  const { width } = useWindowDimensions();
+
+  // Desktop web displays the persistent sidebar instead of bottom tabs
+  if (Platform.OS === "web" && width > 768) {
+    return null;
+  }
 
   const tabs = [
     { name: "Search", path: "/Search", icon: "search" },
@@ -38,7 +41,7 @@ export default function BottomNav() {
       {tabs.map((tab) => (
         <TouchableOpacity
           key={tab.name}
-          onPress={() => router.push(tab.path)}
+          onPress={() => router.push(`/(tenant)${tab.path}`)}
           style={styles.tab}
         >
           <Ionicons

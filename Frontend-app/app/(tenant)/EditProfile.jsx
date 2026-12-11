@@ -25,9 +25,9 @@ import { useRouter } from "expo-router";
 import { Ionicons, MaterialIcons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as ImagePicker from "expo-image-picker";
-import DateTimePicker from "@react-native-community/datetimepicker";
 import { useTheme } from "../../contexts/ThemeContext";
-import { getProfile, updateProfile } from "../../services/api";
+import DatePickerField from "../../components/DatePickerField";
+import { getProfile, loadPrivateImage, updateProfile } from "../../services/api";
 
 export default function EditProfile() {
   const router = useRouter();
@@ -58,6 +58,7 @@ export default function EditProfile() {
   const [dob, setDob] = useState("");
   const [gender, setGender] = useState("");
   const [email, setEmail] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
   const [emergencyName, setEmergencyName] = useState("");
@@ -66,7 +67,6 @@ export default function EditProfile() {
   const [program, setProgram] = useState("");
   
   // Validation states
-  const [showDatePicker, setShowDatePicker] = useState(false);
   const [showGenderDropdown, setShowGenderDropdown] = useState(false);
   const [nrcError, setNrcError] = useState("");
 
@@ -83,7 +83,7 @@ export default function EditProfile() {
       
       // Set all fields from API response
       setProfilePictureUri(data.profile_picture || null);
-      setStudentIdUri(data.studentid || null);
+      setStudentIdUri(await loadPrivateImage(data.studentid).catch(() => null));
       
       // Determine ID type based on what data exists
       if (data.nrc_number) {
@@ -268,15 +268,6 @@ export default function EditProfile() {
     setEmergencyName(filtered);
   };
 
-  const handleDateChange = (event, selectedDate) => {
-    setShowDatePicker(false);
-    if (selectedDate) {
-      const d = selectedDate;
-      const formatted = `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}/${d.getFullYear()}`;
-      setDob(formatted);
-    }
-  };
-
   const handleInstitutionChange = (text) => {
     const filtered = text.replace(/[^A-Za-z\s]/g, "");
     setUniversity(filtered);
@@ -342,9 +333,12 @@ export default function EditProfile() {
     
     // Add all text fields
     if (name) formData.append("name", name);
-    if (dob) formData.append("dob", dob);
+    if (dob !== (profileData?.dob || "")) formData.append("dob", dob);
     if (gender) formData.append("gender", gender);
-    if (email) formData.append("email", email);
+    if (email.trim() && email.trim() !== profileData?.email) {
+      formData.append("email", email.trim());
+      formData.append("current_password", currentPassword);
+    }
     if (phone) formData.append("phone", phone);
     if (address) formData.append("address", address);
     if (emergencyName) {
@@ -362,12 +356,11 @@ export default function EditProfile() {
     }
     
     // Add ID based on type
-    if (idType === "nrc" && nrcNumber) {
+    if (!profileData?.nrc_number && idType === "nrc" && nrcNumber) {
       formData.append("nrc_number", nrcNumber);
       formData.append("passport_number", "");
     } else if (idType === "passport" && passportNumber) {
       formData.append("passport_number", passportNumber);
-      formData.append("nrc_number", "");
     }
 
     // Handle profile picture
@@ -409,7 +402,6 @@ export default function EditProfile() {
       { text: "OK", onPress: () => router.back() }
     ]);
   } catch (err) {
-    console.error("Error updating profile:", err);
     let msg = "Failed to update profile. Please try again.";
     const data = err?.response?.data;
     if (data && typeof data === 'object') {
@@ -544,6 +536,7 @@ export default function EditProfile() {
                   setIdType("nrc");
                   setPassportNumber("");
                 }}
+                disabled={Boolean(profileData?.nrc_number)}
               >
                 <Text style={[styles.idTypeText, { color: idType === "nrc" ? colors.primary : colors.textDark }]}>
                   NRC
@@ -560,6 +553,7 @@ export default function EditProfile() {
                   setNrcNumber("");
                   setNrcError("");
                 }}
+                disabled={Boolean(profileData?.nrc_number)}
               >
                 <Text style={[styles.idTypeText, { color: idType === "passport" ? colors.primary : colors.textDark }]}>
                   Passport
@@ -576,13 +570,16 @@ export default function EditProfile() {
                 <TextInput
                   style={[styles.input, { color: colors.textDark }]}
                   value={nrcNumber}
+                  editable={!profileData?.nrc_number}
                   onChangeText={handleNrcChange}
                   placeholder="e.g. 123456/78/9"
                   placeholderTextColor={colors.textMuted}
                   keyboardType="numeric"
                 />
               </View>
-              {nrcError ? <Text style={styles.errorText}>{nrcError}</Text> : null}
+              {profileData?.nrc_number ? (
+                <Text style={{ color: colors.textMuted }}>Contact support to correct your NRC number.</Text>
+              ) : nrcError ? <Text style={styles.errorText}>{nrcError}</Text> : null}
             </View>
           ) : (
             <View style={styles.inputGroup}>
@@ -605,25 +602,14 @@ export default function EditProfile() {
             <View style={{ flex: 1, marginRight: 8 }}>
               <View style={styles.inputGroup}>
                 <Text style={[styles.inputLabel, { color: colors.textDark }]}>Date of Birth</Text>
-                <TouchableOpacity 
-                  style={[styles.dateInput, { backgroundColor: colors.card, borderColor: colors.border }]}
-                  onPress={() => setShowDatePicker(true)}
-                  activeOpacity={0.8}
-                >
-                  <Text style={{ color: dob ? colors.textDark : colors.textMuted }}>
-                    {dob || "mm/dd/yyyy"}
-                  </Text>
-                  <MaterialIcons name="calendar-today" size={22} color={colors.textMuted} />
-                </TouchableOpacity>
-                {showDatePicker && (
-                  <DateTimePicker 
-                    value={dob ? new Date(dob) : new Date()} 
-                    mode="date" 
-                    display={Platform.OS === "ios" ? "spinner" : "default"} 
-                    onChange={handleDateChange} 
-                    maximumDate={new Date()} 
-                  />
-                )}
+                <DatePickerField
+                  value={dob}
+                  onChange={(formatted) => setDob(formatted)}
+                  outputFormat="YYYY-MM-DD"
+                  placeholder="yyyy-mm-dd"
+                  maximumDate={new Date()}
+                  accessibilityLabel="Date of Birth"
+                />
               </View>
             </View>
 
@@ -675,6 +661,23 @@ export default function EditProfile() {
               />
             </View>
           </View>
+
+          {profileData && email.trim() !== profileData.email ? (
+            <View style={styles.inputGroup}>
+              <Text style={[styles.inputLabel, { color: colors.textDark }]}>Current password</Text>
+              <View style={[styles.inputContainer, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <Ionicons name="lock-closed-outline" size={20} color={colors.textMuted} />
+                <TextInput
+                  accessibilityLabel="Current password"
+                  autoComplete="current-password"
+                  style={[styles.input, { color: colors.textDark }]}
+                  value={currentPassword}
+                  onChangeText={setCurrentPassword}
+                  secureTextEntry
+                />
+              </View>
+            </View>
+          ) : null}
 
           <View style={styles.inputGroup}>
             <Text style={[styles.inputLabel, { color: colors.textDark }]}>Phone Number</Text>

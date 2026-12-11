@@ -1,9 +1,11 @@
 from rest_framework import generics, status, filters
 from rest_framework.response import Response
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated, IsAdminUser
 from rest_framework.views import APIView
-from rest_framework_simplejwt.tokens import RefreshToken
-from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.tokens import RefreshToken, UntypedToken
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from rest_framework.throttling import ScopedRateThrottle
 from django.contrib.auth.forms import PasswordResetForm
 from ..models import User, HostelBlock
 # MVP NOTE: Room & Bedspace models are commented out
@@ -15,6 +17,10 @@ from ..permissions import *
 from django.core import mail
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import Avg, Count, Q
+from onboard.models import HostelReview
+from .hostel_reviews import review_summary
 from django_filters.rest_framework import DjangoFilterBackend
 from django.apps import apps
 from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
@@ -53,6 +59,12 @@ def _gender_policy_label(policy):
 
 class CustomTokenObtainPairView(TokenObtainPairView):
     serializer_class = CustomTokenObtainPairSerializer
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'login'
+
+
+class CustomTokenRefreshView(TokenRefreshView):
+    serializer_class = CustomTokenRefreshSerializer
 
 class CurrentUserView(APIView):
     permission_classes = [IsAuthenticated]
@@ -82,77 +94,89 @@ class OnboardingOptionsView(APIView):
             if key == "student":
                 roles[key] = {
                     "display": display,
-                    "required_fields": common_required + ["university", "studentid"],
-                    "optional_fields": ["gender", "dob", "phone", "emergencyCont", "address", "profile_picture"]
+                    "required_fields": common_required,
+                    "optional_fields": [
+                        "gender", "dob", "phone", "emergencyCont", "address", "profile_picture",
+                        "university", "study_program", "studentid",
+                    ]
                 }
             elif key == "SuperAdmin":
                 roles[key] = {
                     "display": display,
-                    "required_fields": common_required,
-                    "optional_fields": ["phone", "gender"]
+                    "required_fields": common_required + ["phone", "nrc_number", "landlord_signature"],
+                    "optional_fields": ["gender"]
                 }
 
         return Response({"roles": roles}, status=200)  
 
 class LogoutView(APIView):
-    permission_classes = [IsAuthenticated,]
+    authentication_classes = []
+    permission_classes = [AllowAny]
 
     def post(self, request, *args, **kwargs):
-        """
-        Blacklist the provided refresh token. Client must send {"refresh": "<token>"}.
-        """
+        """Use the refresh token as the credential for revoking that session."""
         refresh_token = request.data.get("refresh")
-        if not refresh_token:
-            return Response({"detail": "This field is required."}, status=status.HTTP_400_BAD_REQUEST)
+        if not isinstance(refresh_token, str) or not refresh_token:
+            return Response({"detail": "A refresh token is required."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            token = RefreshToken(refresh_token)
-            token.blacklist()
-        except Exception as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            token = UntypedToken(refresh_token)
+            if token.get("token_type") != RefreshToken.token_type:
+                raise TokenError("Invalid token type")
+        except TokenError:
+            return Response({"detail": "Invalid or expired refresh token."}, status=status.HTTP_401_UNAUTHORIZED)
+
+        # UntypedToken verifies the signature and expiry without checking the blacklist.
+        # Revoking a previously blacklisted refresh token is safe to repeat.
+        RefreshToken(refresh_token, verify=False).blacklist()
         return Response({"detail": "Logout successful."}, status=status.HTTP_200_OK)
-    
+
+
 class ChangePasswordView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
+        request.user = User.objects.select_for_update().get(pk=request.user.pk)
         serializer = ChangePasswordSerializer(data=request.data, context={'request': request})
         serializer.is_valid(raise_exception=True)
         user = request.user
         user.set_password(serializer.validated_data['new_password'])
-        user.save()
+        user.save(update_fields=['password'])
+        user.password_reset_codes.filter(used=False).update(used=True)
         return Response({"detail": "Password changed successfully."}, status=status.HTTP_200_OK)
 
 
 class DeleteAccountView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def delete(self, request, *args, **kwargs):
-        user = request.user
-        
-        # Check if user has any active applications (ACCEPTED or PAID status)
-        from apply.models import Application
-        active_applications = Application.objects.filter(
-            applicant=user,
-            status__in=['ACCEPTED', 'PAID']
-        ).exists()
-        
-        if active_applications:
-            return Response(
-                {"detail": "You cannot delete your account while you are occupied in a hostel block."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-        
-        # Delete the user account
-        user.delete()
-        
-        return Response(
-            {"detail": "Account deleted successfully."},
-            status=status.HTTP_200_OK
-        )
+        from apply.models import Application, STATUS_ACCEPTED, STATUS_PAID
 
-    
+        user = User.objects.select_for_update().get(pk=request.user.pk)
+        password = request.data.get('current_password')
+        if not isinstance(password, str) or not password or len(password) > 4096 or not user.check_password(password):
+            return Response({'detail': 'Enter your current password to delete your account.'}, status=400)
+
+        owned_hostels = list(HostelBlock.objects.select_for_update().filter(landlord=user).values_list('pk', flat=True))
+        active_bookings = Application.objects.filter(
+            Q(applicant=user) | Q(block_id__in=owned_hostels),
+            status__in=[STATUS_ACCEPTED, STATUS_PAID],
+        ).exists()
+        if active_bookings:
+            return Response(
+                {'detail': 'Resolve active bookings before deleting your account.'}, status=400,
+            )
+
+        user.delete()
+        return Response({'detail': 'Account deleted successfully.'})
+
+
+
 class PasswordResetRequestView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'password_reset_request'
 
     def post(self, request, *args, **kwargs):
         serializer = PasswordResetRequestSerializer(data=request.data)
@@ -163,6 +187,8 @@ class PasswordResetRequestView(APIView):
 
 class PasswordResetConfirmView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'password_reset_code'
 
     def post(self, request, *args, **kwargs):
         serializer = PasswordResetConfirmSerializer(data=request.data)
@@ -172,6 +198,8 @@ class PasswordResetConfirmView(APIView):
 
 class PasswordResetVerifyView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'password_reset_code'
 
     def post(self, request, *args, **kwargs):
         serializer = PasswordResetVerifySerializer(data=request.data)
@@ -183,9 +211,9 @@ class MailOutboxView(APIView):
     """
     GET /api/debug/mail-outbox/
     Returns all emails currently in django.core.mail.outbox.
-    Only works when DEBUG=True and EMAIL_BEACKEND is set to 'django.core.mail.backends.locmem.EmailBackend'.
+    Only works when DEBUG=True and EMAIL_BACKEND is set to 'django.core.mail.backends.locmem.EmailBackend'.
     """  
-    permission_classes = [AllowAny]
+    permission_classes = [IsAdminUser]
 
     def get(self, request, *args, **kwargs):
         if not settings.DEBUG:
@@ -208,9 +236,11 @@ class MailOutboxView(APIView):
     
     
 class HostelBlockListCreateView(generics.ListCreateAPIView):
-    queryset = HostelBlock.objects.all()
-    serializer_class = HostelBlockSerializer
+    serializer_class = HostelBlockCreateSerializer
     permission_classes = [IsLandlordUser]
+
+    def get_queryset(self):
+        return HostelBlock.objects.filter(landlord=self.request.user)
 
     def perform_create(self, serializer):
         serializer.save(landlord=self.request.user)
@@ -235,47 +265,47 @@ class HostelBlockListView(generics.ListAPIView):
           - wishlist_count (total number of wishlists containing this block)
         """
 
-        try:
-            Wishlist = apps.get_model('onboard', 'Wishlist')
-        except (LookupError, ValueError):
-            Wishlist = None
-
-        blocks = HostelBlock.objects.all().order_by('name')
+        Wishlist = apps.get_model('onboard', 'Wishlist')
+        blocks = HostelBlock.objects.select_related('landlord').order_by('name')
         allowed_policies = _allowed_gender_policies_for_user(request.user)
         if allowed_policies is not None:
             blocks = blocks.filter(gender_policy__in=allowed_policies)
         
-        # Get Application model to count paid applications
-        try:
-            Application = apps.get_model('apply', 'Application')
-        except (LookupError, ValueError):
-            Application = None
-        
-        data = []
-        for block in blocks:
-            # MVP: Calculate available bedspaces dynamically based on paid applications
-            total_beds = block.total_bedspaces
-            paid_count = Application.objects.filter(block=block, status='PAID').count() if Application else 0
-            available_count = max(0, total_beds - paid_count)
-            min_price = block.bedspace_price
+        ratings = {
+            row['block_id']: {
+                'rating': round(row['rating'], 1),
+                'review_count': row['review_count'],
+            }
+            for row in HostelReview.objects.filter(block__in=blocks.order_by()).order_by()
+            .values('block_id').annotate(rating=Avg('rating'), review_count=Count('pk'))
+        }
+        wishlists = Wishlist.objects.filter(block__in=blocks.order_by())
+        wishlist_counts = {
+            row['block_id']: row['count']
+            for row in wishlists.values('block_id').annotate(count=Count('pk'))
+        }
+        saved = set()
+        if request.user.is_authenticated:
+            saved = set(wishlists.filter(user=request.user).values_list('block_id', flat=True))
 
-            # Wishlist info
-            wishlist_count = Wishlist.objects.filter(block=block).count() if Wishlist else 0
-            is_in_wishlist = False
-            if Wishlist is not None and request.user.is_authenticated:
-                is_in_wishlist = Wishlist.objects.filter(block=block, user=request.user).exists()
+        data = []
+        for block in HostelBlock.with_bedspace_counts(blocks):
+            total_beds = block.total_bedspaces
+            available_count = block.open_bedspaces
+            min_price = block.bedspace_price
 
             # Get landlord info
             landlord = getattr(block, 'landlord', None)
 
             data.append({
+                **ratings.get(block.pk, {'rating': None, 'review_count': 0}),
                 "id": block.id,
                 "name": getattr(block, "name", None),
                 "location": getattr(block, "location", None),
                 "room_count": getattr(block, "room_count", None),
                 "total_bedspaces": total_beds,
                 "available_bedspaces": available_count,
-                "occupied_bedspaces": max(0, total_beds - available_count),
+                "occupied_bedspaces": block.paid_count,
                 "has_vacancy": available_count > 0,
                 "min_price": min_price,
                 "bedspace_price": min_price,  # Add bedspace_price for consistency
@@ -284,11 +314,13 @@ class HostelBlockListView(generics.ListAPIView):
                 "landlord_name": getattr(landlord, 'name', None) if landlord else None,
                 "landlord_email": getattr(landlord, 'email', None) if landlord else None,
                 "landlord_phone": getattr(landlord, 'phone', None) if landlord else None,
-                "wishlist_count": wishlist_count,
-                "is_in_wishlist": is_in_wishlist,
-                "hostel_images": getattr(block, "hostel_images", []),
+                "wishlist_count": wishlist_counts.get(block.pk, 0),
+                "is_in_wishlist": block.pk in saved,
+                "latitude": block.latitude,
+                "longitude": block.longitude,
+                "hostel_images": hostel_photo_urls(block, request),
             })
-        return Response(data, status=status.HTTP_200_OK)
+        return Response(data, status=status.HTTP_200_OK, headers={'Cache-Control': 'private, no-store'})
 
 
 class LandlordHostelBlockListView(generics.ListAPIView):
@@ -314,20 +346,10 @@ class LandlordHostelBlockListView(generics.ListAPIView):
           - bedspace_price
           - hostel_images, hostel_feature_tags
         """
-        blocks = self.get_queryset()
-        
-        # Get Application model to count paid applications
-        try:
-            Application = apps.get_model('apply', 'Application')
-        except (LookupError, ValueError):
-            Application = None
-        
         data = []
-        for block in blocks:
-            # Calculate available bedspaces dynamically based on paid applications
+        for block in HostelBlock.with_bedspace_counts(self.get_queryset()):
             total_beds = block.total_bedspaces
-            paid_count = Application.objects.filter(block=block, status='PAID').count() if Application else 0
-            available_count = max(0, total_beds - paid_count)
+            available_count = block.open_bedspaces
             min_price = block.bedspace_price
 
             data.append({
@@ -337,14 +359,19 @@ class LandlordHostelBlockListView(generics.ListAPIView):
                 "room_count": getattr(block, "room_count", None),
                 "total_bedspaces": total_beds,
                 "available_bedspaces": available_count,
-                "occupied_bedspaces": max(0, total_beds - available_count),
+                "occupied_bedspaces": block.paid_count,
+                "outstanding_offers": block.offer_count,
+                "signed_awaiting_payment": block.signed_count,
+                "available_after_offers": available_count,
                 "bedspace_price": min_price,
                 "gender_policy": getattr(block, "gender_policy", "co"),
                 "gender_policy_label": _gender_policy_label(getattr(block, "gender_policy", "co")),
-                "hostel_images": getattr(block, "hostel_images", []),
+                "latitude": block.latitude,
+                "longitude": block.longitude,
+                "hostel_images": hostel_photo_urls(block, request),
                 "hostel_feature_tags": getattr(block, "hostel_feature_tags", []),
             })
-        return Response(data, status=status.HTTP_200_OK)
+        return Response(data, status=status.HTTP_200_OK, headers={'Cache-Control': 'private, no-store'})
 
 
 class FinancialReportView(generics.GenericAPIView):
@@ -378,6 +405,16 @@ class HostelBlockDetailView(generics.RetrieveUpdateDestroyAPIView):
     # Allow anyone to GET (read-only), but restrict modifications to landlords who own the block or admins
     permission_classes = [IsOwnerOrAdmin]
 
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        return super().update(request, *args, **kwargs)
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.request.method in ('PUT', 'PATCH'):
+            return queryset.select_for_update()
+        return queryset
+
     def retrieve(self, request, *args, **kwargs):
         """Override to include is_in_wishlist field"""
         instance = self.get_object()
@@ -387,8 +424,20 @@ class HostelBlockDetailView(generics.RetrieveUpdateDestroyAPIView):
 
         serializer = self.get_serializer(instance)
         data = serializer.data
+        data.update(review_summary(instance.reviews.all()))
         data['gender_policy_label'] = _gender_policy_label(data.get('gender_policy'))
-        
+
+        block = HostelBlock.with_bedspace_counts(HostelBlock.objects.filter(pk=instance.pk)).get()
+        data['available_bedspaces'] = block.open_bedspaces
+        data['has_vacancy'] = block.open_bedspaces > 0
+        data['occupied_bedspaces'] = block.paid_count
+        if block.total_bedspaces > 0 and block.paid_count >= block.total_bedspaces:
+            data['occupancy_status'] = 'occupied'
+        elif block.paid_count > 0:
+            data['occupancy_status'] = 'partially_occupied'
+        else:
+            data['occupancy_status'] = 'vacant'
+
         # Add wishlist status
         try:
             Wishlist = apps.get_model('onboard', 'Wishlist')
@@ -399,7 +448,33 @@ class HostelBlockDetailView(generics.RetrieveUpdateDestroyAPIView):
         except Exception:
             data['is_in_wishlist'] = False
         
-        return Response(data)
+        return Response(data, headers={'Cache-Control': 'private, no-store'})
+
+    def destroy(self, request, *args, **kwargs):
+        """
+        Prevent deleting a hostel block that has active or awaiting-payment tenancies,
+        protecting occupied status and historical lease/payment records.
+        """
+        instance = self.get_object()
+        try:
+            Application = apps.get_model('apply', 'Application')
+            if Application is not None and Application.objects.filter(
+                block=instance,
+                status__in=['PAID', 'ACCEPTED']
+            ).exists():
+                return Response(
+                    {
+                        "detail": (
+                            "Cannot delete this property while it has active or awaiting-payment "
+                            "tenancies. Resolve or cancel active tenancies first."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        except (LookupError, ValueError):
+            pass
+
+        return super().destroy(request, *args, **kwargs)
 
 class UserProfileView(generics.RetrieveUpdateAPIView):
     serializer_class = UserProfileUpdateSerializer
@@ -407,8 +482,15 @@ class UserProfileView(generics.RetrieveUpdateAPIView):
     parser_classes = (MultiPartParser, FormParser, JSONParser)
     
     def get_object(self):
-        return self.request.user
-    
+        user = self.request.user
+        if self.request.method in ('PATCH', 'PUT'):
+            return generics.get_object_or_404(User.objects.select_for_update(), pk=user.pk)
+        return user
+
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        return super().update(request, *args, **kwargs)
+
     def retrieve(self, request, *args, **kwargs):
         """Override retrieve to include applications data"""
         instance = self.get_object()
@@ -420,8 +502,9 @@ class UserProfileView(generics.RetrieveUpdateAPIView):
         from apply.API.serializers import ApplicationDetailSerializer
         
         applications = Application.objects.filter(applicant=instance).select_related('block', 'block__landlord')
-        app_serializer = ApplicationDetailSerializer(applications, many=True)
+        app_serializer = ApplicationDetailSerializer(applications, many=True, context=self.get_serializer_context())
         data['applications'] = app_serializer.data
+        data['can_manage_rooms'] = instance.managed_hostels.exists()
 
         # Derive current hostel assignment for tenant dashboard
         # Only show hostel if user has paid for the space
@@ -435,7 +518,7 @@ class UserProfileView(generics.RetrieveUpdateAPIView):
             block = contract.application.block
 
         if block:
-            images = getattr(block, 'hostel_images', []) or []
+            images = hostel_photo_urls(block, request)
             first_image = images[0] if isinstance(images, list) and len(images) > 0 else None
             landlord = getattr(block, 'landlord', None)
             data['hostel'] = {
@@ -466,7 +549,7 @@ class TenantRegisterView(generics.CreateAPIView):
     parser_classes = (MultiPartParser, FormParser, JSONParser)
 
     def create(self, request, *args, **kwargs):
-        raw = request.data.copy()
+        raw = request.data
         data = {}
         if hasattr(raw, "lists"):
             for key, values in raw.lists():
@@ -501,7 +584,7 @@ class LandlordRegisterView(generics.CreateAPIView):
     parser_classes = (MultiPartParser, FormParser, JSONParser)
 
     def create(self, request, *args, **kwargs):
-        raw = request.data.copy()
+        raw = request.data
         data = {}
         if hasattr(raw, "lists"):
             for key, values in raw.lists():
@@ -585,26 +668,16 @@ class WishlistListView(APIView):
     def get(self, request, *args, **kwargs):
         try:
             Wishlist = apps.get_model('onboard', 'Wishlist')
-            wishlist_items = Wishlist.objects.filter(user=request.user).select_related('block')
-            
-            blocks = [item.block for item in wishlist_items]
+            saved_ids = Wishlist.objects.filter(user=request.user).values('block_id')
+            blocks = HostelBlock.objects.filter(pk__in=saved_ids)
             allowed_policies = _allowed_gender_policies_for_user(request.user)
             if allowed_policies is not None:
-                blocks = [block for block in blocks if getattr(block, 'gender_policy', 'co') in allowed_policies]
-            
-            # Get Application model to count paid applications (matching HostelBlockListView logic)
-            try:
-                Application = apps.get_model('apply', 'Application')
-            except (LookupError, ValueError):
-                Application = None
-            
-            # Build response similar to HostelBlockListView
+                blocks = blocks.filter(gender_policy__in=allowed_policies)
+
             data = []
-            for block in blocks:
+            for block in HostelBlock.with_bedspace_counts(blocks):
                 total_beds = block.total_bedspaces
-                # Calculate available bedspaces using PAID application count (same as HostelBlockListView)
-                paid_count = Application.objects.filter(block=block, status='PAID').count() if Application else 0
-                available_count = max(0, total_beds - paid_count)
+                available_count = block.open_bedspaces
                 min_price = block.bedspace_price
 
                 data.append({
@@ -614,14 +687,16 @@ class WishlistListView(APIView):
                     "room_count": getattr(block, "room_count", None),
                     "total_bedspaces": total_beds,
                     "available_bedspaces": available_count,
-                    "occupied_bedspaces": max(0, total_beds - available_count),
+                    "occupied_bedspaces": block.paid_count,
                     "has_vacancy": available_count > 0,
                     "min_price": min_price,
                     "bedspace_price": min_price,
                     "gender_policy": getattr(block, "gender_policy", "co"),
                     "gender_policy_label": _gender_policy_label(getattr(block, "gender_policy", "co")),
                     "is_in_wishlist": True,  # Always true for wishlist items
-                    "hostel_images": getattr(block, "hostel_images", []),
+                    "latitude": block.latitude,
+                    "longitude": block.longitude,
+                    "hostel_images": hostel_photo_urls(block, request),
                 })
             
             return Response(data, status=status.HTTP_200_OK)

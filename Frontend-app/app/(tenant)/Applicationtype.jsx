@@ -24,7 +24,7 @@ export default function ApplicationType() {
 
   const handleApplyGroup = () => {
     // Navigate to group application flow with hostel ID
-    router.push("/(tenant)/ComingSoon");
+    router.push({ pathname: "/(tenant)/Groupsearch", params: { hostelId: id } });
   };
 
   return (
@@ -61,7 +61,7 @@ export default function ApplicationType() {
             <Ionicons name="people-outline" size={48} color={colors.textMuted} />
           </View>
           <Text style={[styles.description, { color: colors.textMuted }]}>
-            Apply together with friends and secure rooms as a group.
+            Apply together with friends at the same hostel.
           </Text>
           <TouchableOpacity 
             style={[styles.actionButton, { backgroundColor: colors.primary }]}

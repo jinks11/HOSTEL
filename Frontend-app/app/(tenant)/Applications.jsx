@@ -8,6 +8,7 @@ Overview:
 import React, { useState, useEffect } from "react";
 import { View, Text, StyleSheet, FlatList, TouchableOpacity, ActivityIndicator, RefreshControl, ScrollView, Image, Alert, Modal, TextInput } from "react-native";
 import { useRouter, useFocusEffect } from "expo-router";
+import TenantRenewal from "../../components/TenantRenewal";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as FileSystem from "expo-file-system/legacy";
@@ -606,6 +607,10 @@ export default function Applications() {
             )}
           </View>
         </TouchableOpacity>
+          {item.renewals?.map((record) => (
+            <TenantRenewal key={record.id} record={record} contractId={item.contract_id}
+              active={item.status === "PAID"} reload={onRefresh} />
+          ))}
       </View>
     );
   };
@@ -648,6 +653,14 @@ export default function Applications() {
           </TouchableOpacity>
         ))}
       </ScrollView>
+
+      <TouchableOpacity
+        accessibilityRole="button"
+        onPress={() => router.push("/(tenant)/Groupsearch")}
+        style={{ alignSelf: "flex-start", padding: 12, marginHorizontal: 16 }}
+      >
+        <Text style={{ color: colors.primary, fontWeight: "600" }}>Group applications</Text>
+      </TouchableOpacity>
 
       {/* Status Description */}
       <View style={[styles.descriptionBox, { backgroundColor: colors.inputBackground, borderColor: colors.border }]}>

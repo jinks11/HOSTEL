@@ -1,9 +1,16 @@
+/**
+ * @fileoverview Global light/dark theme context backed by AsyncStorage.
+ */
+
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { lightColors, darkColors } from '../constants/Colors';
 
 const ThemeContext = createContext();
 
+/**
+ * Hook returning `{ isDarkMode, toggleTheme, colors }` from the nearest ThemeProvider.
+ */
 export const useTheme = () => {
   const context = useContext(ThemeContext);
   if (!context) {

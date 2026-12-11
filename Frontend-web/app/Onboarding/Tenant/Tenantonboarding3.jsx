@@ -1,7 +1,8 @@
 // app/Onboarding3.jsx
 import React, { useMemo, useState } from "react";
 import { ScrollView, View, Text, TouchableOpacity, StyleSheet, Image, KeyboardAvoidingView, Platform, TextInput } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { useRouter } from "expo-router";
+import { useRegistrationDraft } from "../../../contexts/RegistrationDraftContext";
 import * as ImagePicker from "expo-image-picker";
 import HeaderBack from "../../../components/HeaderBack";
 import ProgressBar from "../../../components/ProgressBar";
@@ -10,18 +11,18 @@ import { useTheme } from "../../../contexts/ThemeContext";
 
 export default function Onboarding3() {
   const router = useRouter();
-  const params = useLocalSearchParams();
+  const { params, updateDraft } = useRegistrationDraft();
   const { colors } = useTheme();
 
   const [institution, setInstitution] = useState(params.institution || "");
   const [program, setProgram] = useState(params.program || "");
-  const [studentIdImage, setStudentIdImage] = useState(params.studentid || params.studentIdImage || null);
+  const [studentIdImage, setStudentIdImage] = useState(params.studentid ?? params.studentIdImage ?? null);
 
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   const pickStudentId = async () => {
     let result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      mediaTypes: ["images"],
       allowsEditing: true,
       aspect: [4, 3],
       quality: 0.5,
@@ -54,18 +55,14 @@ export default function Onboarding3() {
     setProgram(filtered);
   };
 
-  const isFormValid = () => {
-    return institution && institution.trim() !== "" && studentIdImage;
-  };
-
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
       <ScrollView style={styles.page} contentContainerStyle={{ flexGrow: 1 }} keyboardShouldPersistTaps="handled">
         <HeaderBack onPress={() => router.back()} />
         <View style={styles.container}>
           <ProgressBar step={3} total={5} />
-          <Text style={styles.header}>Student Verification</Text>
-          <Text style={styles.sub}>Confirm your student status so we can validate your eligibility for hostels.</Text>
+          <Text style={styles.header}>Student Details (Optional)</Text>
+          <Text style={styles.sub}>Add your school details if you’re a student, or continue without them.</Text>
 
           <Text style={styles.fieldLabel}>Name of Institution</Text>
           <TextInput style={styles.input} placeholder="e.g. The University of Zambia" placeholderTextColor={colors.placeholder} value={institution} onChangeText={handleInstitutionChange} />
@@ -97,25 +94,26 @@ export default function Onboarding3() {
           </View>
 
           <TouchableOpacity
-            style={[styles.next, { backgroundColor: isFormValid() ? colors.primary : colors.border, opacity: isFormValid() ? 1 : 0.6 }]}
+            style={[styles.next, { backgroundColor: colors.primary }]}
             onPress={() => {
-              if (!isFormValid()) return;
-              const nextParams = {
-                ...params,
-                institution,
-                program,
-                studentid: studentIdImage,
-              };
+              updateDraft({
+                institution: institution.trim(),
+                program: program.trim(),
+                studentid: studentIdImage || "",
+              });
               // If coming from review, go back to review; otherwise continue to next step
               if (params.fromReview === "true") {
-                router.replace({ pathname: "/Onboarding/Tenant/Tenantonboarding5", params: nextParams });
+                router.replace({ pathname: "/Onboarding/Tenant/Tenantonboarding5" });
               } else {
-                router.push({ pathname: "/Onboarding/Tenant/Tenantonboarding4", params: nextParams });
+                router.push({ pathname: "/Onboarding/Tenant/Tenantonboarding4" });
               }
             }}
-            disabled={!isFormValid()}
           >
-            <Text style={styles.nextText}>{params.fromReview === "true" ? "Save & Return to Review" : "Next"}</Text>
+            <Text style={styles.nextText}>{params.fromReview === "true"
+                ? "Save & Return to Review"
+                : institution.trim() || program.trim() || studentIdImage
+                  ? "Next"
+                  : "Skip for now"}</Text>
           </TouchableOpacity>
         </View>
       </ScrollView>

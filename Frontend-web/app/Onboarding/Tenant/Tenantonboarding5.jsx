@@ -1,16 +1,20 @@
 // app/Onboarding5.jsx
 import React, { useMemo, useState } from "react";
-import { ScrollView, View, Text, TouchableOpacity, StyleSheet, Image, ActivityIndicator, Alert } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { ScrollView, View, Text, TouchableOpacity, StyleSheet, Image, ActivityIndicator } from "react-native";
+import { useRouter } from "expo-router";
+import { useRegistrationDraft } from "../../../contexts/RegistrationDraftContext";
 import HeaderBack from "../../../components/HeaderBack";
 import ProgressBar from "../../../components/ProgressBar";
 import { useTheme } from "../../../contexts/ThemeContext";
-import { registerTenant, setAuthTokens, loginRequest } from "../../lib/api";
+import { useAuth } from "../../../contexts/AuthContext";
+import { showAlert } from "../../../lib/dialogs";
+import { getApiError, registerTenant, setAuthTokens, loginRequest } from "../../../lib/api";
 
 export default function Tenantonboarding5() {
   const router = useRouter();
-  const params = useLocalSearchParams();
+  const { params, resetDraft } = useRegistrationDraft();
   const { colors } = useTheme();
+  const { refreshProfile } = useAuth();
   const [submitting, setSubmitting] = useState(false);
 
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -25,6 +29,10 @@ export default function Tenantonboarding5() {
   };
 
   const handleConfirm = async () => {
+    if (!params.email || !params.password) {
+      router.replace("/Onboarding/Tenant/Tenantonboarding1");
+      return;
+    }
     try {
       setSubmitting(true);
 
@@ -54,56 +62,23 @@ export default function Tenantonboarding5() {
         // payload.passport_number = params.passport;
       }
 
-      console.log("=== REGISTRATION PAYLOAD ===");
-      console.log("Payload:", JSON.stringify(payload, null, 2));
-      console.log("Profile image exists:", !!params.profile_picture);
-      console.log("Student ID exists:", !!params.studentid);
+      const { data } = await registerTenant(payload, params.profile_picture || null, params.studentid || null);
 
-      // Call registerTenant with profile image and student ID
-      const resp = await registerTenant(
-        payload,
-        params.profile_picture || null,
-        params.studentid || null
-      );
-
-      console.log("Registration response:", resp.data);
-
-      // If backend returns tokens, store them
-      if (resp?.data?.access && resp?.data?.refresh) {
-        await setAuthTokens({ access: resp.data.access, refresh: resp.data.refresh });
-      } else if (params.username && params.password) {
-        // Otherwise attempt login
-        await loginRequest(params.username, params.password);
-      }
-
-      // Navigate to congratulations screen (no auto-redirect to home)
-      router.push({
-        pathname: "/Onboarding/Tenant/Tenantonboardingcongrats",
-        params: {
-          username: params.username,
-          name: params.name,
-        }
-      });
-    } catch (err) {
-      console.error("=== REGISTRATION ERROR ===");
-      console.error("Full error:", err);
-      console.error("Response data:", err.response?.data);
-      console.error("Response status:", err.response?.status);
-      
-      let errorMessage = "Registration failed. Please check your information.";
-      if (err.response?.data) {
-        if (typeof err.response.data === 'object') {
-          errorMessage = Object.entries(err.response.data)
-            .map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(', ') : value}`)
-            .join('\n');
+      try {
+        if (data?.access && data?.refresh) {
+          await setAuthTokens({ access: data.access, refresh: data.refresh });
         } else {
-          errorMessage = err.response.data;
+          await loginRequest(params.email, params.password);
         }
-      } else if (err.message) {
-        errorMessage = err.message;
+        await refreshProfile();
+        resetDraft({ name: params.name });
+        router.replace("/Onboarding/Tenant/Tenantonboardingcongrats");
+      } catch {
+        resetDraft();
+        showAlert("Account created", "Log in with the email and password you just registered.", () => router.replace("/Login"));
       }
-      
-      Alert.alert("Registration Failed", errorMessage);
+    } catch (failure) {
+      showAlert("Registration failed", getApiError(failure, "Please check your information and try again."));
     } finally {
       setSubmitting(false);
     }
@@ -130,7 +105,7 @@ export default function Tenantonboarding5() {
         <View style={[styles.infoSection, { backgroundColor: colors.card }]}>
           <View style={styles.infoHeader}>
             <Text style={[styles.infoTitle, { color: colors.textDark }]}>Personal Details</Text>
-            <TouchableOpacity onPress={() => router.push({ pathname: "/Onboarding/Tenant/Tenantonboarding1", params: { ...params, fromReview: "true" } })}>
+            <TouchableOpacity onPress={() => router.push({ pathname: "/Onboarding/Tenant/Tenantonboarding1", params: { fromReview: "true" } })}>
               <Text style={[styles.editText, { color: colors.primary }]}>Edit</Text>
             </TouchableOpacity>
           </View>
@@ -147,7 +122,7 @@ export default function Tenantonboarding5() {
         <View style={[styles.infoSection, { backgroundColor: colors.card }]}>
           <View style={styles.infoHeader}>
             <Text style={[styles.infoTitle, { color: colors.textDark }]}>Contact Details</Text>
-            <TouchableOpacity onPress={() => router.push({ pathname: "/Onboarding/Tenant/Tenantonboarding2", params: { ...params, fromReview: "true" } })}>
+            <TouchableOpacity onPress={() => router.push({ pathname: "/Onboarding/Tenant/Tenantonboarding2", params: { fromReview: "true" } })}>
               <Text style={[styles.editText, { color: colors.primary }]}>Edit</Text>
             </TouchableOpacity>
           </View>
@@ -161,12 +136,12 @@ export default function Tenantonboarding5() {
         <View style={[styles.infoSection, { backgroundColor: colors.card }]}>
           <View style={styles.infoHeader}>
             <Text style={[styles.infoTitle, { color: colors.textDark }]}>Student Details</Text>
-            <TouchableOpacity onPress={() => router.push({ pathname: "/Onboarding/Tenant/Tenantonboarding3", params: { ...params, fromReview: "true" } })}>
+            <TouchableOpacity onPress={() => router.push({ pathname: "/Onboarding/Tenant/Tenantonboarding3", params: { fromReview: "true" } })}>
               <Text style={[styles.editText, { color: colors.primary }]}>Edit</Text>
             </TouchableOpacity>
           </View>
-          {params.institution && <Text style={[styles.infoLine, { color: colors.textMuted }]}>Institution: {params.institution}</Text>}
-          {params.program && <Text style={[styles.infoLine, { color: colors.textMuted }]}>Program of Study: {params.program}</Text>}
+          {!!params.institution && <Text style={[styles.infoLine, { color: colors.textMuted }]}>Institution: {params.institution}</Text>}
+          {!!params.program && <Text style={[styles.infoLine, { color: colors.textMuted }]}>Program of Study: {params.program}</Text>}
         </View>
 
         

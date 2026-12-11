@@ -1,33 +1,23 @@
 import React from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Platform, ScrollView } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Platform, ScrollView, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter, usePathname } from 'expo-router';
 import { useTheme } from '../contexts/ThemeContext';
 
 /**
- * WebNavigation - Sidebar navigation for web, hidden on mobile
- * 
- * Usage:
- * <WebNavigation userType="tenant" />
- * 
- * Place this alongside your main content in a row layout:
- * <View style={{ flexDirection: 'row' }}>
- *   <WebNavigation userType="tenant" />
- *   <View style={{ flex: 1 }}>
- *     {/* Your main content *\/}
- *   </View>
- * </View>
+ * WebNavigation - Sidebar navigation for desktop web (`width > 768`), hidden on narrow/mobile screens.
  */
 
 export default function WebNavigation({ userType = 'tenant' }) {
   const router = useRouter();
   const pathname = usePathname();
   const { colors } = useTheme();
+  const { width } = useWindowDimensions();
 
-  const isWeb = Platform.OS === 'web';
+  const isDesktopWeb = Platform.OS === 'web' && width > 768;
 
-  // Don't render on mobile - use BottomNav instead
-  if (!isWeb) return null;
+  // Hide sidebar on mobile or narrow viewports - BottomNav handles those
+  if (!isDesktopWeb) return null;
 
   // Navigation items based on user type
   const navConfigs = {
@@ -36,16 +26,19 @@ export default function WebNavigation({ userType = 'tenant' }) {
       { name: 'Search', icon: 'search-sharp', route: '/(tenant)/Search' },
       { name: 'Applications', icon: 'document-text-sharp', route: '/(tenant)/Applications' },
       { name: 'Saved', icon: 'heart-sharp', route: '/(tenant)/Saved' },
+      { name: 'Payments', icon: 'card-sharp', route: '/(tenant)/Payment' },
+      { name: 'Damage reports', icon: 'construct-sharp', route: '/(tenant)/DamageReport' },
       { name: 'Notifications', icon: 'notifications-sharp', route: '/(tenant)/Notifications' },
       { name: 'Profile', icon: 'person-sharp', route: '/(tenant)/Profile' },
     ],
     admin: [
       { name: 'Dashboard', icon: 'grid-sharp', route: '/(admin)/AdminHome' },
+      { name: 'Applications', icon: 'document-text-outline', route: '/(admin)/CaretakerApplications' },
       { name: 'Rooms', icon: 'bed-sharp', route: '/(admin)/Rooms' },
       { name: 'Tenants', icon: 'people-sharp', route: '/(admin)/Tenants' },
-      { name: 'Maintenance', icon: 'construct-sharp', route: '/(admin)/Maintenance' },
+      { name: 'Maintenance', icon: 'construct-sharp', route: '/(admin)/CaretakerMaintenance' },
       { name: 'Announcements', icon: 'megaphone-sharp', route: '/(admin)/Announcements' },
-      { name: 'Profile', icon: 'person-sharp', route: '/(admin)/Profile' },
+      { name: 'Profile', icon: 'person-sharp', route: '/(admin)/CaretakerProfile' },
     ],
     super_admin: [
       { name: 'Dashboard', icon: 'stats-chart-sharp', route: '/(super_admin)/Home' },
@@ -73,7 +66,8 @@ export default function WebNavigation({ userType = 'tenant' }) {
       <ScrollView style={styles.navItemsContainer} showsVerticalScrollIndicator={false}>
         <View style={styles.navItems}>
           {navItems.map((item) => {
-            const isActive = pathname === item.route || pathname.startsWith(item.route);
+            const visiblePath = item.route.replace(/^\/\([^/]+\)/, "");
+            const isActive = pathname === visiblePath;
             
             return (
               <TouchableOpacity
@@ -82,7 +76,7 @@ export default function WebNavigation({ userType = 'tenant' }) {
                   styles.navItem,
                   isActive && [
                     styles.navItemActive,
-                    { backgroundColor: colors.primary + '15' }
+                    { backgroundColor: colors.activeNavBackground }
                   ]
                 ]}
                 onPress={() => router.push(item.route)}
@@ -91,11 +85,11 @@ export default function WebNavigation({ userType = 'tenant' }) {
                 <Ionicons 
                   name={item.icon} 
                   size={20} 
-                  color={isActive ? colors.primary : colors.textMuted} 
+                  color={isActive ? colors.activeNavText : colors.textMuted}
                 />
                 <Text style={[
                   styles.navText,
-                  { color: isActive ? colors.primary : colors.textMuted },
+                  { color: isActive ? colors.activeNavText : colors.textMuted },
                   isActive && styles.navTextActive
                 ]}>
                   {item.name}
@@ -111,7 +105,7 @@ export default function WebNavigation({ userType = 'tenant' }) {
         <Text style={[styles.footerText, { color: colors.textMuted }]}>
           {userType === 'tenant' ? 'Tenant Portal' : 
            userType === 'admin' ? 'Admin Portal' : 
-           'Super Admin Portal'}
+           'Landlord Portal'}
         </Text>
       </View>
     </View>

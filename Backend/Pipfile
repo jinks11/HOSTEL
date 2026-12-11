@@ -5,8 +5,7 @@ name = "pypi"
 
 [packages]
 django-cors-headers = "*"
-django-rest-framework = "*"
-django = "*"
+django = ">=5.2,<6.0"
 djangorestframework = "*"
 djangorestframework-simplejwt = "*"
 django-filter = "*"
@@ -17,6 +16,9 @@ reportlab = "*"
 python-decouple = "*"
 psycopg2-binary = "*"
 requests = "*"
+xhtml2pdf = "*"
+python-dotenv = "*"
+bcrypt = ">=4,<6"
 
 [dev-packages]
 

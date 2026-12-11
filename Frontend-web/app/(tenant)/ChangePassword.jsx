@@ -16,7 +16,7 @@ import { useRouter } from "expo-router";
 import { Ionicons, MaterialIcons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../contexts/ThemeContext";
-import { changePassword } from "../lib/api";
+import { changePassword } from "../../lib/api";
 
 export default function ChangePassword() {
   const router = useRouter();
@@ -143,7 +143,6 @@ export default function ChangePassword() {
       setNewPassword("");
       setConfirmPassword("");
     } catch (err) {
-      console.error("Error changing password:", err);
       
       let errorMessage = "Failed to change password. Please try again.";
       

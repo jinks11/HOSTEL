@@ -23,7 +23,7 @@ import {
   getProfile,
   getMyDamageReports,
   createDamageReport,
-  toAbsoluteMediaUrl,
+  loadPrivateImage,
  } from "../../services/api";
 
 const { width } = Dimensions.get("window");
@@ -33,12 +33,14 @@ const mapApiStatusToUi = (status) => {
   return status || "pending";
 };
 
-const mapReportFromApi = (r) => ({
+const mapReportFromApi = async (r) => ({
   id: String(r.id),
   description: r.description,
   priority: (r.priority || "").toLowerCase(),
   status: mapApiStatusToUi(r.status),
-  images: (r.images || []).map((img) => toAbsoluteMediaUrl(img)).filter(Boolean),
+  images: (await Promise.all((r.images || []).map(
+    (uri) => loadPrivateImage(uri).catch(() => null),
+  ))).filter(Boolean),
   createdAt: r.created_at ? new Date(r.created_at) : new Date(),
   inProgressAt: r.in_progress_at ? new Date(r.in_progress_at) : undefined,
   resolvedAt: r.resolved_at ? new Date(r.resolved_at) : undefined,
@@ -105,7 +107,7 @@ export default function DamageReport() {
 
       const reportRes = await getMyDamageReports();
       const raw = reportRes?.data?.results || reportRes?.data || [];
-      setReports(raw.map(mapReportFromApi));
+      setReports(await Promise.all(raw.map(mapReportFromApi)));
     } catch (error) {
       console.error("Failed to load reports:", error);
       Alert.alert("Error", "Failed to load damage reports");

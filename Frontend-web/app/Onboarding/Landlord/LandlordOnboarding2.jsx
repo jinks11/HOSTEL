@@ -10,15 +10,19 @@ import {
   Platform,
   TextInput,
 } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { Redirect, useRouter } from "expo-router";
 import HeaderBack from "../../../components/HeaderBack";
 import ProgressBar from "../../../components/ProgressBar";
 import { MaterialIcons } from "@expo/vector-icons";
 import { useTheme } from "../../../contexts/ThemeContext";
+import { useLandlordDraft } from "../../../contexts/LandlordDraftContext";
+
+const mobileNetworkOptions = { MTN: "mtn", Airtel: "airtel", Zamtel: "zamtel" };
+const mobileNetworkDisplayNames = Object.keys(mobileNetworkOptions);
 
 export default function LandlordOnboarding2() {
   const router = useRouter();
-  const params = useLocalSearchParams();
+  const { params, updateDraft } = useLandlordDraft();
   const { colors } = useTheme();
 
   // State for payment type (bank or mobile-money)
@@ -30,7 +34,11 @@ export default function LandlordOnboarding2() {
   const [bankAccountNumber, setBankAccountNumber] = useState(params.bankAccountNumber || "");
   
   // State for mobile money details
-  const [mobileNetwork, setMobileNetwork] = useState(params.mobileNetwork || "");
+  const [mobileNetwork, setMobileNetwork] = useState(() =>
+    mobileNetworkDisplayNames.find((network) => mobileNetworkOptions[network] === params.mobileNetwork) ||
+    params.mobileNetwork ||
+    "",
+  );
   const [mobileMoneyNumber, setMobileMoneyNumber] = useState(params.mobileMoneyNumber || "");
   const [mobileAccountName, setMobileAccountName] = useState(params.mobileAccountName || "");
   
@@ -44,14 +52,6 @@ export default function LandlordOnboarding2() {
   // State for dropdowns
   const [showNetworkDropdown, setShowNetworkDropdown] = useState(false);
   
-  // Mobile network options: display name -> backend value
-  const mobileNetworkOptions = {
-    "MTN": "mtn",
-    "Airtel": "airtel",
-    "Zamtel": "zamtel"
-  };
-  const mobileNetworkDisplayNames = Object.keys(mobileNetworkOptions);
-
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   const isBank = paymentType === "bank";
@@ -221,6 +221,8 @@ export default function LandlordOnboarding2() {
     </>
   );
 
+  if (!params.email) return <Redirect href="/Onboarding/Landlord/LandlordOnboarding1" />;
+
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
       <ScrollView style={styles.page} contentContainerStyle={{ flexGrow: 1 }} keyboardShouldPersistTaps="handled">
@@ -295,8 +297,7 @@ export default function LandlordOnboarding2() {
               // Convert display name to backend value for mobile network
               const backendMobileNetwork = mobileNetwork ? mobileNetworkOptions[mobileNetwork] : "";
               
-              const nextParams = {
-                ...params,
+              updateDraft({
                 paymentType,
                 bankName,
                 accountHolderName,
@@ -304,13 +305,13 @@ export default function LandlordOnboarding2() {
                 mobileNetwork: backendMobileNetwork,
                 mobileMoneyNumber,
                 mobileAccountName,
-              };
+              });
               
               // If coming from review, go back to review; otherwise continue to next step
               if (params.fromReview === "true") {
-                router.replace({ pathname: "/Onboarding/Landlord/LandlordOnboarding4", params: nextParams });
+                router.replace("/Onboarding/Landlord/LandlordOnboarding4");
               } else {
-                router.push({ pathname: "/Onboarding/Landlord/LandlordOnboarding3", params: nextParams });
+                router.push("/Onboarding/Landlord/LandlordOnboarding3");
               }
             }}
             disabled={!isFormValid()}

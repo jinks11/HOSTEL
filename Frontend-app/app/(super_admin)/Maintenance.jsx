@@ -6,61 +6,14 @@ Overview:
 */
 
 // app/(super_admin)/Maintenance.jsx
-import React, { useState } from "react";
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, ScrollView } from "react-native";
+import React, { useState, useEffect, useCallback } from "react";
+import { View, Text, StyleSheet, FlatList, TouchableOpacity, ScrollView, ActivityIndicator } from "react-native";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../contexts/ThemeContext";
 import LandlordBottomNav from "../../components/LandlordBottomNav";
-
-// Mock data - replace with actual API data
-const maintenanceRequests = [
-  {
-    id: "1",
-    tenantName: "John Doe",
-    hostelName: "Zangalume BH",
-    roomNumber: "Room 12",
-    issueType: "Plumbing",
-    description: "Leaking faucet in bathroom",
-    reportedDate: "2024-10-15",
-    status: "pending",
-    priority: "medium",
-  },
-  {
-    id: "2",
-    tenantName: "Jane Smith",
-    hostelName: "Kalundu BH",
-    roomNumber: "Room 5",
-    issueType: "Electrical",
-    description: "Power outlet not working",
-    reportedDate: "2024-10-14",
-    status: "in_progress",
-    priority: "high",
-  },
-  {
-    id: "3",
-    tenantName: "Mary Johnson",
-    hostelName: "Kamloops BH",
-    roomNumber: "Room 8",
-    issueType: "HVAC",
-    description: "Air conditioning not cooling",
-    reportedDate: "2024-10-13",
-    status: "resolved",
-    priority: "low",
-  },
-  {
-    id: "4",
-    tenantName: "Peter Williams",
-    hostelName: "Zangalume BH",
-    roomNumber: "Room 10",
-    issueType: "General",
-    description: "Door lock needs replacement",
-    reportedDate: "2024-10-12",
-    status: "pending",
-    priority: "high",
-  },
-];
+import { getLandlordDamageReports } from "../../services/api";
 
 const filterTabs = ["All", "Pending", "In Progress", "Resolved"];
 const priorityColors = {
@@ -74,15 +27,29 @@ export default function Maintenance() {
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const [activeFilter, setActiveFilter] = useState("All");
+  const [maintenanceRequests, setMaintenanceRequests] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
-  const filteredRequests = activeFilter === "All"
-    ? maintenanceRequests
-    : maintenanceRequests.filter(req => {
-        if (activeFilter === "Pending") return req.status === "pending";
-        if (activeFilter === "In Progress") return req.status === "in_progress";
-        if (activeFilter === "Resolved") return req.status === "resolved";
-        return true;
-      });
+  const fetchReports = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      const res = await getLandlordDamageReports();
+      const data = res?.data || [];
+      setMaintenanceRequests(data);
+    } catch (err) {
+      console.error("Failed to load maintenance reports:", err);
+      setError("Unable to load maintenance reports.");
+      setMaintenanceRequests([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchReports();
+  }, [fetchReports]);
 
   const getStatusColor = (status) => {
     switch (status) {
@@ -171,9 +138,45 @@ export default function Maintenance() {
     </TouchableOpacity>
   );
 
+  if (loading) {
+    return (
+      <View style={[styles.container, { paddingTop: insets.top, backgroundColor: colors.background }]}>
+        <ActivityIndicator size="large" color={colors.primary} style={{ marginTop: 60 }} />
+      </View>
+    );
+  }
+
+  if (error) {
+    return (
+      <View style={[styles.container, { paddingTop: insets.top, backgroundColor: colors.background }]}>
+        <Text style={{ textAlign: "center", marginTop: 60, color: colors.textDark }}>{error}</Text>
+      </View>
+    );
+  }
+
+  const mappedRequests = maintenanceRequests.map((r) => ({
+    id: r.id,
+    tenantName: r.tenant_name || r.tenantID || "Tenant",
+    hostelName: r.hostel_name || r.hostel || "Hostel",
+    roomNumber: r.location || "",
+    issueType: r.priority ? r.priority.charAt(0).toUpperCase() + r.priority.slice(1) : "General",
+    description: r.description || "",
+    reportedDate: r.created_at || "",
+    status: r.status || "pending",
+    priority: r.priority || "medium",
+  }));
+
+  const filteredRequests = activeFilter === "All"
+    ? mappedRequests
+    : mappedRequests.filter(req => {
+        if (activeFilter === "Pending") return req.status === "pending";
+        if (activeFilter === "In Progress") return req.status === "in_progress";
+        if (activeFilter === "Resolved") return req.status === "resolved";
+        return true;
+      });
+
   return (
-    <View style={[styles.container, { paddingTop: insets.top, backgroundColor: colors.background }]}>
-      {/* Header */}
+    <View style={[styles.container, { paddingTop: insets.top, backgroundColor: colors.background }]}>      {/* Header */}
       <View style={styles.header}>
         <View>
           <Text style={[styles.title, { color: colors.textDark }]}>Maintenance</Text>

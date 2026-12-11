@@ -1,18 +1,22 @@
 // app/Profile.jsx
 import React, { useState, useEffect } from "react";
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Switch, ActivityIndicator, Alert, Image, Modal, RefreshControl } from "react-native";
-import { useRouter, useFocusEffect } from "expo-router";
+import { Redirect, useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../contexts/ThemeContext";
+import { useAuth } from "../../contexts/AuthContext";
+import { showConfirm } from "../../lib/dialogs";
 import BottomNav from "../../components/BottomNav";
 import QuickSettingsModal from "../../components/QuickSettingsModal";
-import { getProfile, changePassword, logoutRequest } from "../lib/api";
+import { getNotificationPreferences, updateNotificationPreferences, getProfile, changePassword } from "../../lib/api";
 
 export default function Profile() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { colors, isDarkMode, toggleTheme } = useTheme();
+  const { user, loadingAuth, logout } = useAuth();
+  const [loggingOut, setLoggingOut] = useState(false);
 
   // Preference states
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
@@ -33,21 +37,22 @@ export default function Profile() {
   // Fetch profile data on mount and when screen is focused
   useFocusEffect(
     React.useCallback(() => {
-      fetchProfileData();
-    }, [])
+      if (user) fetchProfileData();
+    }, [user])
   );
 
   const fetchProfileData = async () => {
     try {
       setLoading(true);
       setError(null);
-      const res = await getProfile();
-      console.log("Profile data:", res.data);
+      const [res, prefs] = await Promise.all([getProfile(), getNotificationPreferences()]);
+      setNotificationsEnabled(prefs.data.in_app_notifications);
+      setEmailUpdates(prefs.data.email_notifications);
       setProfileData(res.data);
     } catch (err) {
-      console.error("Error fetching profile:", err);
-      setError(err.message || "Failed to load profile");
-      Alert.alert("Error", "Failed to load profile data. Please try again.");
+      if (err.response?.status !== 401) {
+        setError("Failed to load profile. Please try again.");
+      }
     } finally {
       setLoading(false);
     }
@@ -58,37 +63,33 @@ export default function Profile() {
     fetchProfileData().finally(() => setRefreshing(false));
   };
 
-  const handleLogout = async () => {
-    Alert.alert(
-      "Confirm Logout",
-      "Are you sure you want to logout?",
-      [
-        { text: "Cancel", onPress: () => {} },
-        {
-          text: "Logout",
-          onPress: async () => {
-            try {
-              await logoutRequest();
-              router.replace("/Login");
-            } catch (err) {
-              console.error("Logout error:", err);
-              // Still navigate to login even if logout request fails
-              router.replace("/Login");
-            }
-          },
-          style: "destructive",
-        },
-      ]
-    );
+  const handleLogout = () => {
+    showConfirm("Log out", "Log out of your tenant account?", async () => {
+      setLoggingOut(true);
+      try {
+        await logout();
+      } finally {
+        router.replace("/Login");
+      }
+    }, { confirmText: "Log out", destructive: true });
+  };
+
+  const savePreference = async (field, value, setter) => {
+    try {
+      const response = await updateNotificationPreferences({ [field]: value });
+      setter(response.data[field]);
+    } catch {
+      setError("Could not save your notification preferences.");
+    }
   };
 
   const handleQuickSettingChange = (settingId, value) => {
     switch (settingId) {
       case "notifications":
-        setNotificationsEnabled(value);
+        savePreference("in_app_notifications", value, setNotificationsEnabled);
         break;
       case "emailUpdates":
-        setEmailUpdates(value);
+        savePreference("email_notifications", value, setEmailUpdates);
         break;
       case "smsAlerts":
         setSmsAlerts(value);
@@ -125,12 +126,12 @@ export default function Profile() {
   const settingsItems = [
     {
       id: "notifications",
-      title: "Push Notifications",
-      subtitle: "Receive alerts for payments, maintenance, and events",
+      title: "In-app notifications",
+      subtitle: "Show rent and hostel updates in your inbox",
       type: "toggle",
       icon: "notifications-outline",
       value: notificationsEnabled,
-      action: () => setNotificationsEnabled(!notificationsEnabled),
+      action: () => handleQuickSettingChange("notifications", !notificationsEnabled),
     },
     {
       id: "darkMode",
@@ -152,11 +153,11 @@ export default function Profile() {
     {
       id: "emailUpdates",
       title: "Email Updates",
-      subtitle: "Receive marketing and service updates",
+      subtitle: "Receive hostel updates by email",
       type: "toggle",
       icon: "mail-outline",
       value: emailUpdates,
-      action: () => setEmailUpdates(!emailUpdates),
+      action: () => handleQuickSettingChange("emailUpdates", !emailUpdates),
     },
     {
       id: "smsAlerts",
@@ -170,6 +171,18 @@ export default function Profile() {
   ];
 
   const supportItems = [
+    {
+      id: "payments",
+      title: "Payments",
+      icon: "card-outline",
+      action: () => router.push("/(tenant)/Payment"),
+    },
+    {
+      id: "damage-reports",
+      title: "Damage Reports",
+      icon: "construct-outline",
+      action: () => router.push("/(tenant)/DamageReport"),
+    },
     {
       id: "help",
       title: "Help Center",
@@ -262,6 +275,8 @@ export default function Profile() {
     </TouchableOpacity>
   );
 
+  if (!loadingAuth && !user) return <Redirect href="/Login" />;
+
   return (
     // Apply dynamic background color
     <View style={[styles.container, { paddingTop: insets.top, backgroundColor: colors.background }]}>
@@ -319,13 +334,13 @@ export default function Profile() {
                 {profileData?.name || `${profileData?.first_name || ""} ${profileData?.last_name || ""}`.trim() || "User"}
               </Text>
               <Text style={[styles.profileStatus, { color: colors.textMuted }]}>
-                Verified Student{profileData?.university ? " at " + profileData.university : ""}
+                Tenant
               </Text>
             </View>
           </View>
           <TouchableOpacity
             style={[styles.editProfileButton, { backgroundColor: colors.inputBackground }]}
-            onPress={() => router.push("/EditProfile")}
+            onPress={() => router.push("/(tenant)/EditProfile")}
           >
             <Ionicons name="create-outline" size={16} color={colors.primary} />
             <Text style={[styles.editProfileButtonText, { color: colors.primary }]}>Edit Profile</Text>
@@ -347,6 +362,12 @@ export default function Profile() {
             <View style={styles.section}>
           <Text style={[styles.sectionTitle, { color: colors.textDark }]}>Preferences & App Settings</Text>
           <View style={styles.settingsList}>
+            {profileData.can_manage_rooms && renderSettingsItem({
+              id: "room-management",
+              icon: "bed-outline",
+              title: "Caretaker dashboard",
+              action: () => router.push("/(admin)/AdminHome"),
+            })}
             {settingsItems.map(renderSettingsItem)}
           </View>
         </View>
@@ -388,10 +409,12 @@ export default function Profile() {
         <TouchableOpacity
           style={[styles.logoutButton, { backgroundColor: "#ef4444" }]}
           onPress={handleLogout}
+          disabled={loggingOut}
+          accessibilityRole="button"
           activeOpacity={0.8}
         >
           <Ionicons name="log-out-outline" size={20} color="#fff" />
-          <Text style={styles.logoutText}>Logout</Text>
+          <Text style={styles.logoutText}>{loggingOut ? "Logging out…" : "Log out"}</Text>
         </TouchableOpacity>
 
         {/* App Version */}

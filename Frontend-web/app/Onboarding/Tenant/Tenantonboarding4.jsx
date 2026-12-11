@@ -10,7 +10,8 @@ import {
   Platform,
   TextInput,
 } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { useRouter } from "expo-router";
+import { useRegistrationDraft } from "../../../contexts/RegistrationDraftContext";
 import HeaderBack from "../../../components/HeaderBack";
 import ProgressBar from "../../../components/ProgressBar";
 import { MaterialIcons } from "@expo/vector-icons";
@@ -18,7 +19,7 @@ import { useTheme } from "../../../contexts/ThemeContext";
 
 export default function Tenantonboarding4() {
   const router = useRouter();
-  const params = useLocalSearchParams();
+  const { params, updateDraft } = useRegistrationDraft();
   const { colors } = useTheme();
 
   const [password, setPassword] = useState(params.password || "");
@@ -81,17 +82,16 @@ export default function Tenantonboarding4() {
     if (!isPasswordValid) { setPasswordError("Password does not meet requirements"); return; }
     if (!doPasswordsMatch) { setConfirmPasswordError("Passwords do not match"); return; }
 
-    const nextParams = {
-      ...params,
+    updateDraft({
       password,
       password2: confirmPassword,
-    };
+    });
 
     // If coming from review, go back to review; otherwise continue to next step
     if (params.fromReview === "true") {
-      router.replace({ pathname: "/Onboarding/Tenant/Tenantonboarding5", params: nextParams });
+      router.replace({ pathname: "/Onboarding/Tenant/Tenantonboarding5" });
     } else {
-      router.push({ pathname: "/Onboarding/Tenant/Tenantonboarding5", params: nextParams });
+      router.push({ pathname: "/Onboarding/Tenant/Tenantonboarding5" });
     }
   };
 

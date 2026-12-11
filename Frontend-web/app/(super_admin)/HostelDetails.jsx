@@ -1,4 +1,10 @@
-import React, { useEffect, useState, useCallback } from "react";
+/**
+ * @fileoverview Landlord Hostel Detail screen (`/(super_admin)/HostelDetails`).
+ * Shows property imagery, occupancy/revenue metrics, embedded Google Map preview,
+ * rules, terms, amenities, and accepted occupant list with edit navigation.
+ */
+
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import {
   View,
   Text,
@@ -13,11 +19,16 @@ import {
   RefreshControl,
 } from "react-native";
 import { useRouter, useLocalSearchParams, useFocusEffect } from "expo-router";
+import { useAvailabilityRefresh } from "../../components/useForegroundRefresh";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../../contexts/ThemeContext";
-import { getHostelBlock, getLandlordApplications } from "../lib/api";
+import ResponsiveShell from "../../components/ResponsiveShell";
+import { FormButton } from "../../components/FormControls";
+import HostelMap from "../../components/HostelMap";
+import { getHostelBlock, getLandlordApplications, deleteHostelBlock } from "../../lib/api";
+import { showAlert, showConfirm } from "../../lib/dialogs";
 
 const { width } = Dimensions.get("window");
 
@@ -35,6 +46,15 @@ export default function HostelDetails() {
   const [error, setError] = useState(null);
   const [occupants, setOccupants] = useState([]);
   const [loadingOccupants, setLoadingOccupants] = useState(false);
+  const scrollViewRef = useRef(null);
+  const [mapSectionY, setMapSectionY] = useState(0);
+
+  const scrollToMap = () => {
+    scrollViewRef.current?.scrollTo({
+      y: Math.max(0, mapSectionY - 12),
+      animated: true,
+    });
+  };
 
   const fetchHostelData = useCallback(async () => {
     if (!id) {
@@ -83,16 +103,69 @@ export default function HostelDetails() {
     }
   }, [fetchHostelData]);
 
-  const fetchOccupants = async (blockId) => {
+  const fetchOccupants = async (blockId, isCurrent = null) => {
     try {
-      setLoadingOccupants(true);
-      const res = await getLandlordApplications({ block: blockId, status: "ACCEPTED" });
-      setOccupants(res.data.results || res.data || []);
+      if (!isCurrent) setLoadingOccupants(true);
+      const res = await getLandlordApplications({ block: blockId });
+      if (isCurrent && !isCurrent()) return;
+      const list = res?.data?.results || res?.data || [];
+      const activeAndTenancies = (Array.isArray(list) ? list : []).filter((a) =>
+        ["PAID", "ACCEPTED", "OFFERED"].includes((a.status || "").toUpperCase())
+      );
+      setOccupants(activeAndTenancies);
     } catch (e) {
       console.log("Failed to fetch occupants");
     } finally {
-      setLoadingOccupants(false);
+      if (!isCurrent) setLoadingOccupants(false);
     }
+  };
+
+  useAvailabilityRefresh(async (isCurrent) => {
+    const blockId = Number(id);
+    const [{ data }] = await Promise.all([
+      getHostelBlock(blockId),
+      fetchOccupants(blockId, isCurrent),
+    ]);
+    if (!isCurrent()) return;
+    setHostel((current) => current?.id === data.id ? {
+      ...current,
+      available_bedspaces: data.available_bedspaces,
+      occupied_bedspaces: data.occupied_bedspaces,
+      occupancy_status: data.occupancy_status,
+      has_vacancy: data.has_vacancy,
+    } : current);
+  }, Boolean(hostel?.id) && !loading && !error);
+
+
+  const handleDeleteProperty = () => {
+    if (!hostel) return;
+    if (occupiedBedspaces > 0) {
+      showAlert(
+        "Cannot Delete Property",
+        `This property currently has ${occupiedBedspaces} occupied bedspace(s). Resolve active tenancies first.`
+      );
+      return;
+    }
+
+    showConfirm(
+      "Delete Property",
+      `Are you sure you want to delete "${hostel.name}"? This action cannot be undone.`,
+      async () => {
+        try {
+          await deleteHostelBlock(hostel.id);
+          showAlert("Deleted", `"${hostel.name}" has been deleted.`, () =>
+            router.replace("/(super_admin)/Hostels")
+          );
+        } catch (err) {
+          showAlert(
+            "Delete Failed",
+            err?.response?.data?.detail ||
+              "Unable to delete property. Ensure there are no active tenancies."
+          );
+        }
+      },
+      { confirmText: "Delete", cancelText: "Cancel", destructive: true }
+    );
   };
 
 
@@ -125,22 +198,45 @@ export default function HostelDetails() {
   const totalBedspaces = hostel?.total_bedspaces ?? hostel?.bedspace_count ?? 0;
   const occupiedBedspaces = hostel?.occupied_bedspaces ?? Math.max(0, totalBedspaces - availableBedspaces);
   const occupancyRate = totalBedspaces > 0 ? Math.round((occupiedBedspaces / totalBedspaces) * 100) : 0;
+  const occupancyBadge =
+    totalBedspaces > 0 && availableBedspaces === 0
+      ? { label: occupiedBedspaces >= totalBedspaces ? "Fully occupied" : "No vacancies", bg: "#ef444420", color: "#ef4444" }
+      : occupiedBedspaces > 0
+      ? { label: "Partially Occupied", bg: "#f59e0b20", color: "#f59e0b" }
+      : { label: "Vacant", bg: "#10b98120", color: "#10b981" };
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background, paddingTop: insets.top }]}>
-      {/* Header */}
-      <View style={[styles.header, { paddingTop: 8 }]}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-          <Ionicons name="chevron-back" size={24} color={colors.textDark} />
-        </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: colors.textDark }]}>Hostel Details</Text>
-        <TouchableOpacity 
-          style={[styles.editBtn, { backgroundColor: colors.card }]}
-          onPress={() => router.push(`/(super_admin)/EditHostel?id=${id}`)}
-        >
-          <Ionicons name="pencil" size={18} color={colors.primary} />
-        </TouchableOpacity>
-      </View>
+    <ResponsiveShell userType="super_admin">
+      <View style={[styles.container, { backgroundColor: colors.background, paddingTop: insets.top }]}>
+        {/* Header */}
+        <View style={[styles.header, { paddingTop: 8 }]}>
+          <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
+            <Ionicons name="chevron-back" size={24} color={colors.textDark} />
+          </TouchableOpacity>
+          <Text style={[styles.headerTitle, { color: colors.textDark }]}>Hostel Details</Text>
+          <View style={styles.headerActions}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Manage rooms and beds"
+              style={[styles.editBtn, { width: "auto", paddingHorizontal: 12, backgroundColor: colors.card }]}
+              onPress={() => router.push({ pathname: "/RoomAssignments", params: { hostelId: id } })}
+            >
+              <Text style={{ color: colors.primary, fontWeight: "600" }}>Rooms and beds</Text>
+            </TouchableOpacity>
+            <TouchableOpacity 
+              style={[styles.editBtn, { backgroundColor: colors.card }]}
+              onPress={() => router.push(`/(super_admin)/EditHostel?id=${id}`)}
+            >
+              <Ionicons name="pencil" size={18} color={colors.primary} />
+            </TouchableOpacity>
+            <TouchableOpacity 
+              style={[styles.editBtn, { backgroundColor: "#ef444418" }]}
+              onPress={handleDeleteProperty}
+            >
+              <Ionicons name="trash-outline" size={18} color="#ef4444" />
+            </TouchableOpacity>
+          </View>
+        </View>
 
       {loading ? (
         <View style={styles.center}>
@@ -156,7 +252,7 @@ export default function HostelDetails() {
           <Text style={{ color: colors.textDark }}>Hostel not found.</Text>
         </View>
       ) : (
-        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 32 }} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />}>
+        <ScrollView ref={scrollViewRef} showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 32 }} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />}>
           {/* Hero Image Section */}
           <View style={[styles.heroContainer, { backgroundColor: colors.inputBackground }]}>
             <TouchableOpacity style={[styles.navArrow, styles.leftArrow]} onPress={prevImage}>
@@ -193,15 +289,20 @@ export default function HostelDetails() {
           <View style={styles.section}>
             <View style={styles.titleRow}>
               <Text style={[styles.title, { color: colors.textDark }]}>{hostel?.name}</Text>
-              <View style={[styles.badge, { backgroundColor: colors.primary + "15" }]}>
-                <Text style={[styles.badgeText, { color: colors.primary }]}>Active</Text>
+              <View style={[styles.badge, { backgroundColor: occupancyBadge.bg }]}>
+                <Text style={[styles.badgeText, { color: occupancyBadge.color }]}>{occupancyBadge.label}</Text>
               </View>
             </View>
             <View style={styles.locationRow}>
-              <Ionicons name="location-outline" size={16} color={colors.textMuted} />
-              <Text style={[styles.locationText, { color: colors.textMuted }]}>
-                {hostel?.location || "No location set"}
-              </Text>
+              <View style={styles.locationInfo}>
+                <Ionicons name="location-outline" size={16} color={colors.textMuted} />
+                <Text style={[styles.locationText, { color: colors.textMuted }]}>
+                  {hostel?.location || "No location set"}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={scrollToMap}>
+                <Text style={[styles.mapLink, { color: colors.primary }]}>View Map</Text>
+              </TouchableOpacity>
             </View>
           </View>
 
@@ -259,8 +360,22 @@ export default function HostelDetails() {
             </View>
           </View>
 
+          {/* Location & Google Maps Section */}
+          <View
+            style={styles.section}
+            onLayout={(event) => setMapSectionY(event.nativeEvent.layout.y)}
+          >
+            <Text style={[styles.sectionTitle, { color: colors.textDark }]}>Location & Map</Text>
+            <HostelMap
+              location={hostel?.location}
+              hostelName={hostel?.name}
+              latitude={hostel?.latitude}
+              longitude={hostel?.longitude}
+            />
+          </View>
+
           {/* Features Section */}
-          {hostel?.hostel_features && (
+          {!!hostel?.hostel_features && (
             <View style={styles.section}>
               <Text style={[styles.sectionTitle, { color: colors.textDark }]}>Key Features</Text>
               <View style={[styles.infoCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
@@ -270,7 +385,7 @@ export default function HostelDetails() {
           )}
 
           {/* Rules Section */}
-          {hostel?.rules && (
+          {!!hostel?.rules && (
             <View style={styles.section}>
               <Text style={[styles.sectionTitle, { color: colors.textDark }]}>Rules</Text>
               <View style={[styles.infoCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
@@ -285,7 +400,7 @@ export default function HostelDetails() {
           )}
 
           {/* Terms Section */}
-          {hostel?.hostel_terms && (
+          {!!hostel?.hostel_terms && (
             <View style={styles.section}>
               <Text style={[styles.sectionTitle, { color: colors.textDark }]}>Terms & Conditions</Text>
               <View style={[styles.infoCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
@@ -298,6 +413,12 @@ export default function HostelDetails() {
               </View>
             </View>
           )}
+
+          <View style={styles.section}>
+            <FormButton label="Edit contract template" secondary onPress={() => router.push({
+              pathname: "/(super_admin)/HostelContractTemplate", params: { id },
+            })} />
+          </View>
 
           {/* Tags/Features Section */}
           {hostel?.hostel_feature_tags && hostel.hostel_feature_tags.length > 0 && (
@@ -314,12 +435,12 @@ export default function HostelDetails() {
             </View>
           )}
 
-          {/* Occupants Section */}
+          {/* Occupants & Tenancies Section */}
           <View style={styles.section}>
             <View style={styles.occupantsHeader}>
-              <Text style={[styles.sectionTitle, { color: colors.textDark }]}>Occupied Bedspaces</Text>
-              <View style={[styles.occupantsBadge, { backgroundColor: "#ef444420" }]}>
-                <Text style={[styles.occupantsBadgeText, { color: "#ef4444" }]}>{occupants.length}</Text>
+              <Text style={[styles.sectionTitle, { color: colors.textDark }]}>Tenancies & Active Requests</Text>
+              <View style={[styles.occupantsBadge, { backgroundColor: colors.primary + "20" }]}>
+                <Text style={[styles.occupantsBadgeText, { color: colors.primary }]}>{occupants.length}</Text>
               </View>
             </View>
 
@@ -327,49 +448,59 @@ export default function HostelDetails() {
               <ActivityIndicator size="small" color={colors.primary} style={{ marginTop: 12 }} />
             ) : occupants.length > 0 ? (
               <View style={styles.occupantsList}>
-                {occupants.map((occupant, idx) => (
-                  <View 
-                    key={idx} 
-                    style={[styles.occupantCard, { backgroundColor: colors.card, borderColor: colors.border }]}
-                  >
-                    <View style={styles.occupantLeft}>
-                      <View style={[styles.occupantAvatar, { backgroundColor: colors.primary }]}>
-                        <Text style={styles.occupantAvatarText}>
-                          {(occupant.applicant_name || occupant.user?.name || "U").charAt(0).toUpperCase()}
-                        </Text>
+                {occupants.map((occupant, idx) => {
+                  const applicantName = occupant.applicant?.name || occupant.applicant_name || occupant.applicant?.email || "Tenant";
+                  const applicantEmail = occupant.applicant?.email || "No email";
+                  const applicantPhone = occupant.applicant?.phone || "No phone";
+                  const isPaid = (occupant.status || "").toUpperCase() === "PAID";
+                  return (
+                    <TouchableOpacity 
+                      key={occupant.id || idx} 
+                      style={[styles.occupantCard, { backgroundColor: colors.card, borderColor: colors.border }]}
+                      onPress={() => occupant.id && router.push(`/(super_admin)/ApplicationDetails?id=${occupant.id}`)}
+                    >
+                      <View style={styles.occupantLeft}>
+                        <View style={[styles.occupantAvatar, { backgroundColor: colors.primary }]}>
+                          <Text style={styles.occupantAvatarText}>
+                            {applicantName.charAt(0).toUpperCase()}
+                          </Text>
+                        </View>
+                        <View style={styles.occupantInfo}>
+                          <Text style={[styles.occupantName, { color: colors.textDark }]}>
+                            {applicantName}
+                          </Text>
+                          <Text style={[styles.occupantDetail, { color: colors.textMuted }]}>
+                            {applicantEmail} • {applicantPhone}
+                          </Text>
+                          {occupant.contract_start_date || occupant.contract_end_date ? (
+                            <Text style={[styles.occupantDetail, { color: colors.primary }]}>
+                              Lease: {occupant.contract_start_date || "TBD"} → {occupant.contract_end_date || "TBD"}
+                            </Text>
+                          ) : null}
+                        </View>
                       </View>
-                      <View style={styles.occupantInfo}>
-                        <Text style={[styles.occupantName, { color: colors.textDark }]}>
-                          {occupant.applicant_name || occupant.user?.name || "Unknown"}
-                        </Text>
-                        <Text style={[styles.occupantDetail, { color: colors.textMuted }]}>
-                          {occupant.user?.email || "No email"}
-                        </Text>
-                        <Text style={[styles.occupantDetail, { color: colors.textMuted }]}>
-                          {occupant.user?.phone || "No phone"}
-                        </Text>
+                      <View style={styles.occupantRight}>
+                        <View style={[styles.statusBadgeSmall, { backgroundColor: isPaid ? "#10b98120" : "#3b82f620" }]}>
+                          <Text style={[styles.statusBadgeTextSmall, { color: isPaid ? "#10b981" : "#3b82f6" }]}>
+                            {occupant.status_display || occupant.status}
+                          </Text>
+                        </View>
                       </View>
-                    </View>
-                    <View style={styles.occupantRight}>
-                      <View style={[styles.statusBadgeSmall, { backgroundColor: "#10b98120" }]}>
-                        <Text style={[styles.statusBadgeTextSmall, { color: "#10b981" }]}>
-                          {occupant.status}
-                        </Text>
-                      </View>
-                    </View>
-                  </View>
-                ))}
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
             ) : (
               <View style={[styles.emptyCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
                 <Ionicons name="people-outline" size={32} color={colors.textMuted} />
-                <Text style={[styles.emptyText, { color: colors.textMuted }]}>No occupied bedspaces</Text>
+                <Text style={[styles.emptyText, { color: colors.textMuted }]}>No active or pending tenancies — property is vacant</Text>
               </View>
             )}
           </View>
         </ScrollView>
       )}
-    </View>
+      </View>
+    </ResponsiveShell>
   );
 }
 
@@ -384,6 +515,11 @@ const styles = StyleSheet.create({
   },
   backBtn: {
     padding: 6,
+  },
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
   },
   editBtn: {
     width: 40,
@@ -437,8 +573,10 @@ const styles = StyleSheet.create({
   title: { fontSize: 26, fontWeight: "800" },
   badge: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12 },
   badgeText: { fontSize: 11, fontWeight: "700" },
-  locationRow: { flexDirection: "row", alignItems: "center", gap: 4 },
-  locationText: { fontSize: 14 },
+  locationRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  locationInfo: { flexDirection: "row", alignItems: "center", gap: 4, flex: 1 },
+  locationText: { fontSize: 14, flexShrink: 1 },
+  mapLink: { fontSize: 14, fontWeight: "600", textDecorationLine: "underline" },
   
   statsCard: { borderWidth: 1, borderRadius: 16, paddingVertical: 16, paddingHorizontal: 12 },
   statsGrid: { 

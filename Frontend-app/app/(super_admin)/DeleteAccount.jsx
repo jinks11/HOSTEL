@@ -13,6 +13,7 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
+  TextInput,
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
@@ -31,6 +32,7 @@ export default function DeleteAccount() {
 
   const [loading, setLoading] = useState(false);
   const [profileData, setProfileData] = useState(null);
+  const [currentPassword, setCurrentPassword] = useState("");
 
   React.useEffect(() => {
     fetchProfile();
@@ -63,12 +65,11 @@ export default function DeleteAccount() {
   const confirmDelete = async () => {
     try {
       setLoading(true);
-      await deleteAccount();
+      await deleteAccount(currentPassword);
       Alert.alert("Success", "Your account has been deleted successfully", [
         { text: "OK", onPress: () => router.replace("/Login") }
       ]);
     } catch (err) {
-      console.error("Error deleting account:", err);
       let errorMessage = "Failed to delete account. Please try again.";
       const data = err?.response?.data;
       if (data) {
@@ -138,13 +139,31 @@ export default function DeleteAccount() {
             </View>
           </View>
 
+          <TextInput
+            accessibilityLabel="Current password"
+            autoComplete="current-password"
+            value={currentPassword}
+            onChangeText={setCurrentPassword}
+            secureTextEntry
+            placeholder="Current password"
+            placeholderTextColor={colors.textMuted}
+            style={{
+              borderWidth: 1,
+              borderColor: colors.border,
+              borderRadius: 12,
+              color: colors.textDark,
+              padding: 12,
+              marginBottom: 14,
+            }}
+          />
+
           <TouchableOpacity
             style={[
               styles.deleteButton,
               { backgroundColor: "#dc2626", opacity: loading ? 0.6 : 1 },
             ]}
             onPress={handleDeleteAccount}
-            disabled={loading}
+            disabled={loading || !currentPassword}
           >
             {loading ? (
               <ActivityIndicator color="#fff" />

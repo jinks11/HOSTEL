@@ -1,0 +1,9 @@
+{
+  "name": "glob",
+  "version": "15.0.2",
+  "main": "index.js",
+  "private": true,
+  "dependencies": {
+    "glob-patched": "npm:glob@^15.0.2"
+  }
+}
