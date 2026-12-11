@@ -15,15 +15,12 @@ Including another URLconf
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
 from django.contrib import admin
-from pathlib import Path
-
 from django.urls import include, path, re_path
-from .media import PrivateUploadView
+from .media import PrivateUploadView, public_image
 from rest_framework import permissions
 from drf_yasg.views import get_schema_view
 from drf_yasg import openapi
 from django.conf import settings
-from django.conf.urls.static import static
 
 schema_view = get_schema_view(
    openapi.Info(
@@ -55,7 +52,8 @@ urlpatterns += [
         rf'^{media_prefix}(?P<path>(?:contracts|signatures|student_IDs|landlord_signatures|ownership_docs|reports)/.+)$',
         PrivateUploadView.as_view(),
     ),
+    re_path(
+        rf'^{media_prefix}(?P<folder>hostel_photos|profile_pics)/(?P<filename>[^/]+)$',
+        public_image,
+    ),
 ]
-
-for folder in ('hostel_photos', 'profile_pics'):
-    urlpatterns += static(f'{settings.MEDIA_URL}{folder}/', document_root=Path(settings.MEDIA_ROOT) / folder)

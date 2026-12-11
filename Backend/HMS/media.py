@@ -5,12 +5,37 @@ from django.contrib.auth import get_user_model
 from django.core.files.storage import default_storage
 from django.db.models import Q
 from django.http import FileResponse, Http404
+from django.views.decorators.http import require_safe
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
 from apply.models import Contract
 from onboard.models import HostelBlock
 from reports.models import DamageReport
+
+
+PUBLIC_IMAGE_TYPES = {
+    '.jpeg': 'image/jpeg',
+    '.jpg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+}
+
+
+@require_safe
+def public_image(request, folder, filename):
+    content_type = PUBLIC_IMAGE_TYPES.get(PurePosixPath(filename).suffix.lower())
+    if not content_type or '\\' in filename:
+        raise Http404
+
+    try:
+        upload = default_storage.open(f'{folder}/{filename}', 'rb')
+    except FileNotFoundError as exc:
+        raise Http404 from exc
+
+    response = FileResponse(upload, content_type=content_type)
+    response['X-Content-Type-Options'] = 'nosniff'
+    return response
 
 
 class PrivateUploadView(APIView):

@@ -5,6 +5,7 @@ and hostel block management.
 
 from datetime import timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from django.core.files.storage import default_storage
@@ -304,16 +305,32 @@ class PasswordResetConfirmSerializer(PasswordResetVerifySerializer):
 
 
 def hostel_photo_urls(block, request=None):
-    """Resolve stored local media paths for clients while preserving existing image links."""
+    """Resolve uploaded photo paths and older URLs saved with a local development origin."""
     images = block.hostel_images
     if not isinstance(images, list):
         return []
-    return [
-        request.build_absolute_uri(image)
-        if request and isinstance(image, str) and image.startswith(settings.MEDIA_URL)
-        else image
-        for image in images
-    ]
+    if request is None:
+        return images
+
+    photo_prefix = f'{settings.MEDIA_URL}hostel_photos/'
+    urls = []
+    for image in images:
+        if isinstance(image, str):
+            try:
+                stored_url = urlsplit(image)
+            except ValueError:
+                urls.append(image)
+                continue
+            if (
+                stored_url.hostname in {'localhost', '127.0.0.1', '::1'}
+                and stored_url.scheme in {'http', 'https'}
+                and stored_url.path.startswith(photo_prefix)
+            ):
+                image = stored_url.path
+            if image.startswith(settings.MEDIA_URL):
+                image = request.build_absolute_uri(image)
+        urls.append(image)
+    return urls
 
 
 class HostelBlockSerializer(serializers.ModelSerializer):

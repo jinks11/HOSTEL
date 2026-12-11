@@ -88,6 +88,41 @@ class HostelUploadTests(APITestCase):
             listing = self.client.get('/api/hostel_blocks/')
             self.assertEqual(listing.data[0]['hostel_images'], detail.data['hostel_images'])
 
+    @override_settings(DEBUG=False)
+    def test_public_listing_rebases_legacy_links_and_serves_uploaded_photos(self):
+        with TemporaryDirectory() as folder, override_settings(MEDIA_ROOT=folder):
+            photo = self.upload_image('legacy.png')
+            photo_bytes = photo.read()
+            photo_folder = Path(folder) / 'hostel_photos'
+            photo_folder.mkdir()
+            (photo_folder / photo.name).write_bytes(photo_bytes)
+            created = self.client.post('/api/hostel_blocks/create/', {
+                **self.hostel_data(),
+                'hostel_images': [
+                    'http://127.0.0.1:8001/media/hostel_photos/legacy.png',
+                    'https://images.example.test/media/hostel_photos/remote.png',
+                    '/media/hostel_photos/third.png',
+                    '/media/hostel_photos/fourth.png',
+                    '/media/hostel_photos/fifth.png',
+                ],
+            }, format='json')
+            self.assertEqual(created.status_code, 201, created.data)
+
+            self.client.force_authenticate(user=None)
+            listing = self.client.get('/api/hostel_blocks/', secure=True)
+            images = listing.data[0]['hostel_images']
+            self.assertEqual(images[:3], [
+                'https://testserver/media/hostel_photos/legacy.png',
+                'https://images.example.test/media/hostel_photos/remote.png',
+                'https://testserver/media/hostel_photos/third.png',
+            ])
+
+            image = self.client.get('/media/hostel_photos/legacy.png', secure=True)
+            self.assertEqual(image.status_code, 200)
+            self.assertEqual(image['Content-Type'], 'image/png')
+            self.assertEqual(b''.join(image.streaming_content), photo_bytes)
+            self.assertEqual(self.client.get('/media/hostel_photos/missing.png').status_code, 404)
+
     def test_too_few_photos_are_rejected_before_storing_files(self):
         with TemporaryDirectory() as folder, override_settings(MEDIA_ROOT=folder):
             response = self.client.post('/api/hostel_blocks/create/', {
